@@ -1,11 +1,14 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { ADMIN_COOKIE, CUSTOMER_COOKIE } from "@/shop/cookies";
+import { normaliseHost, resolveShopRoute, under } from "@/shop/routing";
 
 /**
  * 1. Subdomain support for the Shop.
  *    When SHOP_HOST is set (e.g. "shop.3dprintmonk.com"), requests to that host are
  *    rewritten onto the /shop routes, so https://shop.3dprintmonk.com/products is
- *    served by src/app/shop/(store)/products. Other hosts are untouched, so the main
+ *    served by src/app/shop/(store)/products. The main site's operational API routes
+ *    (daily upload cleanup, health check, revalidate — see src/shop/routing.ts) stay
+ *    reachable on SHOP_HOST. Other hosts are untouched, so the main
  *    website keeps working exactly as before. Optional SHOP_REDIRECT_MAIN=true sends
  *    old main-site /shop links to the subdomain.
  *
@@ -16,16 +19,14 @@ import { ADMIN_COOKIE, CUSTOMER_COOKIE } from "@/shop/cookies";
 const ACCOUNT_PUBLIC = ["/shop/account/login", "/shop/account/register", "/shop/account/forgot", "/shop/account/reset", "/shop/account/verify"];
 const ADMIN_PUBLIC = ["/shop/admin/login", "/shop/admin/forgot", "/shop/admin/reset", "/shop/admin/setup", "/shop/admin/api"];
 
-const under = (path: string, prefix: string) => path === prefix || path.startsWith(`${prefix}/`);
 
 export function proxy(request: NextRequest) {
-  const shopHost = process.env.SHOP_HOST?.toLowerCase();
-  const host = (request.headers.get("x-forwarded-host") ?? request.headers.get("host") ?? "").split(":")[0].toLowerCase();
+  const shopHost = process.env.SHOP_HOST ? normaliseHost(process.env.SHOP_HOST) : undefined;
+  const host = normaliseHost(request.headers.get("x-forwarded-host") ?? request.headers.get("host"));
   const { pathname, search } = request.nextUrl;
-  const onShopHost = !!shopHost && host === shopHost;
 
   // Internal route path (always starts with /shop for shop pages) and its public prefix.
-  const internal = onShopHost && !under(pathname, "/shop") ? `/shop${pathname === "/" ? "" : pathname}` : pathname;
+  const { onShopHost, internal, rewrite } = resolveShopRoute(pathname, host, shopHost);
   const publicBase = onShopHost ? "" : "/shop";
 
   if (under(internal, "/shop/account") && !ACCOUNT_PUBLIC.some((p) => under(internal, p)) && !request.cookies.has(CUSTOMER_COOKIE)) {
@@ -42,7 +43,7 @@ export function proxy(request: NextRequest) {
   }
 
   if (onShopHost) {
-    if (internal === pathname) return NextResponse.next();
+    if (!rewrite) return NextResponse.next();
     const url = request.nextUrl.clone();
     url.pathname = internal;
     return NextResponse.rewrite(url);

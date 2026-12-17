@@ -1,4 +1,5 @@
 import "server-only";
+import { reserveLoginAttempt } from "../limits";
 import { cache } from "react";
 import { cookies, headers } from "next/headers";
 import { clientIp, hashIp } from "@/lib/rate-limit";
@@ -128,19 +129,23 @@ export async function authenticateCustomer(email: string, password: string): Pro
     await verifyPassword(password, DUMMY_HASH);
     throw new ShopError("Incorrect email or password.", 401, "invalid_credentials");
   }
-  if (row.locked_until && new Date(row.locked_until) > new Date())
-    throw new ShopError("Too many attempts. Please wait 15 minutes or reset your password.", 429, "locked");
+  // Reserve the attempt atomically before checking the password (max MAX_FAILED per lock period).
+  const attempt = await reserveLoginAttempt("customer", row.id, MAX_FAILED, LOCK_MINUTES, row.locked_until);
+  if (!attempt.allowed) throw new ShopError("Too many attempts. Please wait 15 minutes or reset your password.", 429, "locked");
   const ok = await verifyPassword(password, row.password_hash);
   if (!ok) {
-    const failed = row.failed_logins + 1;
-    await db()
-      .from("shop_customers")
-      .update({ failed_logins: failed >= MAX_FAILED ? 0 : failed, locked_until: failed >= MAX_FAILED ? new Date(Date.now() + LOCK_MINUTES * 60_000).toISOString() : null })
-      .eq("id", row.id);
+    if (!attempt.reserved) {
+      const failed = row.failed_logins + 1;
+      await db()
+        .from("shop_customers")
+        .update({ failed_logins: failed >= MAX_FAILED ? 0 : failed, locked_until: failed >= MAX_FAILED ? new Date(Date.now() + LOCK_MINUTES * 60_000).toISOString() : null })
+        .eq("id", row.id);
+    }
     throw new ShopError("Incorrect email or password.", 401, "invalid_credentials");
   }
   if (row.status !== "active") throw new ShopError("This account is not active. Please contact support.", 403, "inactive");
-  if (row.failed_logins || row.locked_until) await db().from("shop_customers").update({ failed_logins: 0, locked_until: null }).eq("id", row.id);
+  // The reservation incremented the counter, so always reset it after a successful sign-in.
+  await db().from("shop_customers").update({ failed_logins: 0, locked_until: null }).eq("id", row.id);
   return toCustomer(row);
 }
 

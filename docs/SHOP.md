@@ -76,13 +76,13 @@ header/footer while the Shop has its own. **All URLs of the main site are unchan
 | --- | --- |
 | Passwords | scrypt (N=16384, r=8, p=1, 16-byte salt), constant-time compare, dummy hash for unknown emails |
 | Sessions | Random 256-bit tokens in httpOnly, Secure, SameSite cookies; only SHA-256 hashes stored. Customers 30 days; admins 12 h absolute / 2 h idle, SameSite=Strict, host-only |
-| Admin isolation | Separate table, cookie and login. Every admin page, server action and admin API calls `requireAdminPage` / `assertAdmin` with a permission. Role matrix in `src/shop/server/auth/admin.ts`. All admin mutations are audit-logged. |
-| Brute force | Per-IP and per-account rate limits; account lockout after 5 failures |
-| CSRF | Same-origin check on every mutating API route; Server Actions have Next.js's built-in origin check; SameSite cookies |
+| Admin isolation | First-time setup (`/admin/setup`) is permanently disabled once any admin exists — checked before the token, so a leftover `SHOP_ADMIN_SETUP_TOKEN` can't be probed — and the owner is created atomically (`shop_create_first_admin`); token compare is timing-safe. Separate table, cookie and login. Every admin page, server action and admin API calls `requireAdminPage` / `assertAdmin` with a permission. Role matrix in `src/shop/server/auth/admin.ts`. All admin mutations are audit-logged. |
+| Brute force | Per-IP and per-email rate limits stored in Supabase (`shop_rate_limits`, atomic `shop_rate_limit_hit`) so they hold across serverless instances, with an in-memory limiter in front and as fallback. Account lockout after 5 attempts (admins 30 min, customers 15 min): each attempt is reserved atomically **before** the password is checked (`shop_login_attempt`), so parallel requests can't exceed it. Visitor IP comes from proxy-set headers only (`x-nf-client-connection-ip`, `x-real-ip`, right-most `X-Forwarded-For`; `TRUSTED_IP_HEADER` to pin) |
+| CSRF | Same-origin check (`src/shop/server/origin.ts`) on every mutating API route — accepts the proxy-reported host, `SHOP_HOST`, `NEXT_PUBLIC_SHOP_URL`, `NEXT_PUBLIC_SITE_URL` and `ALLOWED_ORIGINS`, rejects `Sec-Fetch-Site: cross-site`; works on `SHOP_HOST` with an empty base path. A test fails if any mutating route under `src/app/shop/api` or `src/app/shop/admin/api` skips it. Webhooks are authenticated by HMAC signature (checked before any database access). Server Actions have Next.js's built-in origin check; SameSite cookies |
 | Injection / XSS | Supabase query builder & typed RPC params (no SQL strings), zod validation everywhere, React escaping, emails/invoices HTML-escaped, JSON-LD `<` escaped, CSV formula-injection guard |
 | Order privacy | Orders visible only to the owner or via a random per-order key (timing-safe compare) |
 | Uploads | Admin-only; type sniffed from file contents; size limits; random file names |
-| Database | RLS enabled on every shop table with no public policies; functions executable only by `service_role` |
+| Database | RLS enabled on every shop table with no public policies. Every `shop_*` function has EXECUTE revoked from `PUBLIC`, `anon` and `authenticated` (per signature, last block of `shop-schema.sql`) and granted only to `service_role`; new functions are not exposed by default. Verified by `npm run test:sql` |
 | Headers | Content-Security-Policy (script/frame/connect allow-lists), HSTS, X-Frame-Options + frame-ancestors, nosniff, Referrer-Policy, Permissions-Policy, COOP |
 | URLs | Every stored URL is validated: links must be `https://`, images/models must be in the shop's own storage (blocks `javascript:`/`data:` links); checked again when rendered |
 | Cookies | Production names use `__Host-` (admin) and `__Secure-` (customer, cart) prefixes |
@@ -99,6 +99,29 @@ header/footer while the Shop has its own. **All URLs of the main site are unchan
 3. *(Optional, for testing)* run **`supabase/shop-seed.sql`** — sample categories, 8 products with
    variants, collections, banners and **test coupons** (`WELCOME10`, `FLAT100`, `FREESHIP`).
    Archive the sample products and delete the test coupons before launch.
+4. **Verify the database functions are locked down.** Run this in the SQL Editor after setup, and
+   again after every upgrade. It **must return zero rows**:
+
+   ```sql
+   select p.proname, rp.grantee
+   from pg_proc p
+   join information_schema.routine_privileges rp
+     on rp.routine_schema = 'public' and rp.routine_name = p.proname
+   where p.pronamespace = 'public'::regnamespace
+     and p.proname like 'shop_%'
+     and rp.privilege_type = 'EXECUTE'
+     and rp.grantee in ('PUBLIC','anon','authenticated');
+   ```
+
+   If it returns rows, re-run `supabase/shop-schema.sql` (it is idempotent; its final block removes the
+   grants). You can also check from outside: calling the API with only the publishable key must be refused:
+
+   ```bash
+   curl -s -X POST "https://<project>.supabase.co/rest/v1/rpc/shop_dashboard" \
+     -H "apikey: <publishable key>" -H "Content-Type: application/json" \
+     -d '{"p_from":"2020-01-01","p_to":"2030-01-01"}'
+   # expected: HTTP 401/403 with code 42501 ("permission denied for function shop_dashboard")
+   ```
 
 ### 3.2 First admin account
 
@@ -208,14 +231,35 @@ The same codebase can be deployed a second time for the subdomain (or the one de
    and the cron URL to `https://shop.3dprintmonk.com/api/cron`.
 5. Rebuild (`NEXT_PUBLIC_*` values are baked in at build time).
 
+**Which routes answer on `SHOP_HOST`.** Every path is served from the shop (`/products` → `/shop/products`,
+`/api/cron` → the shop's 15-minute job), **except** these main-site operational routes, which stay reachable
+so a shop-only deployment can still run them (each needs its own secret):
+
+| Path on SHOP_HOST | Purpose |
+| --- | --- |
+| `/api/cron/cleanup-uploads` | Daily cleanup of abandoned quote uploads — schedule it on the deployment that serves the main site's quote form (if the shop deployment is the only one, schedule it here) |
+| `/api/health?key=CRON_SECRET` | Setup diagnostics |
+| `/api/revalidate` | Refresh cached materials/portfolio |
+
+The main site's public forms (`/api/quote`, `/api/uploads`, `/api/contact`) are **not** exposed on the shop host;
+the shop doesn't use them. The rule lives in `src/shop/routing.ts` (tested in `src/shop/routing.test.ts`).
+
 Admin cookies are always host-only and `SameSite=Strict`; customer cookies are shared only when
 `SHOP_COOKIE_DOMAIN` is set. No CORS is needed — the shop's API is same-origin with its pages.
 
 ## 6. Testing
 
 ```bash
-npm test
+npm test          # unit tests (pricing, auth, CSRF coverage, routing, webhooks, rate limits …)
+npm run test:sql  # database security tests on a throwaway PostgreSQL (needs PostgreSQL 15+ installed,
+                  # or set TEST_DATABASE_URL): function grants, durable limits, lockout, one-time setup
 ```
+
+`test:sql` runs `schema.sql → seed.sql → shop-schema.sql → shop-seed.sql` on a database that mimics a
+fresh Supabase project (`supabase/tests/supabase-bootstrap.sql`: API roles + Supabase's default grants),
+asserts that `anon`/`authenticated` cannot execute any `shop_*` function while `service_role` can run the
+whole order flow, then re-runs `shop-schema.sql` on a database seeded with the old unsafe grants to prove
+it repairs them.
 
 - `src/shop/lib/shop-lib.test.ts` — pricing (inclusive/exclusive GST, CGST/SGST/IGST, coupons, caps,
   free shipping, COD), mobile/GSTIN/state helpers, personalisation, CSV, checkout validation.

@@ -11,6 +11,26 @@
 
 create extension if not exists pgcrypto;
 
+-- ── Function privileges: secure by default ─────────────────────────────────
+-- Supabase's default privileges grant EXECUTE on every new public function to
+-- the API roles anon and authenticated, and PostgreSQL grants EXECUTE to PUBLIC
+-- on every new function. Both would let anyone holding the public (publishable /
+-- anon) key call the shop's SECURITY DEFINER functions through /rest/v1/rpc/*.
+-- From here on, functions created by this role are not executable by those roles
+-- unless a later statement grants it explicitly. (The definitive per-function
+-- revoke is the block at the very end of this file, which also repairs existing
+-- databases.) Nothing on this site calls database functions from the browser.
+do $$ begin
+  if exists (select 1 from pg_roles where rolname = 'anon') then
+    execute 'alter default privileges in schema public revoke execute on functions from anon';
+  end if;
+  if exists (select 1 from pg_roles where rolname = 'authenticated') then
+    execute 'alter default privileges in schema public revoke execute on functions from authenticated';
+  end if;
+end $$;
+-- PUBLIC's EXECUTE comes from the global (not per-schema) defaults, so it can only be removed globally.
+alter default privileges revoke execute on functions from public;
+
 do $$ begin
   create type shop_order_status as enum (
     'pending_payment', 'payment_confirmed', 'processing', 'ready_for_shipment',
@@ -919,21 +939,7 @@ grant all on all tables in schema public to service_role;
 grant all on all sequences in schema public to service_role;
 grant execute on all functions in schema public to service_role;
 
--- Functions are callable by the server only (not by anon/authenticated API keys).
-revoke execute on function public.shop_place_order(jsonb, jsonb) from public;
-revoke execute on function public.shop_release_order_stock(uuid, text, boolean) from public;
-revoke execute on function public.shop_mark_order_paid(uuid, text, text, numeric, text, jsonb) from public;
-revoke execute on function public.shop_adjust_stock(uuid, integer, text, text, uuid) from public;
-revoke execute on function public.shop_assign_invoice_number(uuid, text) from public;
-revoke execute on function public.shop_catalog(text, uuid[], uuid, numeric, numeric, boolean, boolean, text, text, text, integer, integer, uuid[]) from public;
-revoke execute on function public.shop_dashboard(timestamptz, timestamptz) from public;
-grant execute on function public.shop_place_order(jsonb, jsonb) to service_role;
-grant execute on function public.shop_release_order_stock(uuid, text, boolean) to service_role;
-grant execute on function public.shop_mark_order_paid(uuid, text, text, numeric, text, jsonb) to service_role;
-grant execute on function public.shop_adjust_stock(uuid, integer, text, text, uuid) to service_role;
-grant execute on function public.shop_assign_invoice_number(uuid, text) to service_role;
-grant execute on function public.shop_catalog(text, uuid[], uuid, numeric, numeric, boolean, boolean, text, text, text, integer, integer, uuid[]) to service_role;
-grant execute on function public.shop_dashboard(timestamptz, timestamptz) to service_role;
+-- Function EXECUTE privileges are locked down in the final block of this file.
 
 do $$
 declare t text;
@@ -966,3 +972,118 @@ alter table public.shop_shipments add column if not exists last_synced_at timest
 alter table public.shop_shipments add column if not exists sync_error text;
 create index if not exists shop_shipments_tracking_idx on public.shop_shipments (provider, status) where tracking_number is not null;
 create index if not exists shop_shipments_awb_idx on public.shop_shipments (tracking_number);
+
+-- ── v3: durable rate limits, atomic login lockout, one-time admin setup ────
+-- Serverless hosts (Netlify) run many short-lived instances, so in-memory
+-- counters are not enough. These live in the database and are shared by all.
+
+-- Fixed-window rate limit counters. `key` is a salted hash (never a raw IP/email).
+create table if not exists public.shop_rate_limits (
+  key          text primary key,
+  window_start timestamptz not null,
+  hits         integer not null,
+  expires_at   timestamptz not null
+);
+create index if not exists shop_rate_limits_expires_idx on public.shop_rate_limits (expires_at);
+alter table public.shop_rate_limits enable row level security;
+
+-- Counts one hit atomically; returns {"allowed": bool, "retry_after": seconds}.
+create or replace function public.shop_rate_limit_hit(p_key text, p_limit integer, p_window_seconds integer)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare r public.shop_rate_limits;
+begin
+  insert into public.shop_rate_limits as t (key, window_start, hits, expires_at)
+  values (p_key, now(), 1, now() + make_interval(secs => p_window_seconds))
+  on conflict (key) do update set
+    window_start = case when t.expires_at <= now() then now() else t.window_start end,
+    hits         = case when t.expires_at <= now() then 1 else t.hits + 1 end,
+    expires_at   = case when t.expires_at <= now() then now() + make_interval(secs => p_window_seconds) else t.expires_at end
+  returning * into r;
+  return jsonb_build_object(
+    'allowed', r.hits <= p_limit,
+    'retry_after', greatest(0, ceil(extract(epoch from (r.expires_at - now())))::int)
+  );
+end $$;
+
+-- Reserves one login attempt for an account BEFORE the password is checked, so even
+-- parallel requests can't exceed p_max attempts. The attempt that reaches p_max sets
+-- locked_until; while locked, no attempt is granted. A successful login resets the
+-- counter (done by the server). Returns false when the account is locked.
+create or replace function public.shop_login_attempt(p_kind text, p_id uuid, p_max integer, p_lock_minutes integer)
+returns boolean
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare granted boolean;
+begin
+  if p_kind = 'admin' then
+    update public.shop_admins set
+      failed_logins = case when failed_logins + 1 >= p_max then 0 else failed_logins + 1 end,
+      locked_until  = case when failed_logins + 1 >= p_max then now() + make_interval(mins => p_lock_minutes) else null end
+    where id = p_id and (locked_until is null or locked_until <= now())
+    returning true into granted;
+  elsif p_kind = 'customer' then
+    update public.shop_customers set
+      failed_logins = case when failed_logins + 1 >= p_max then 0 else failed_logins + 1 end,
+      locked_until  = case when failed_logins + 1 >= p_max then now() + make_interval(mins => p_lock_minutes) else null end
+    where id = p_id and (locked_until is null or locked_until <= now())
+    returning true into granted;
+  else
+    raise exception 'unknown account kind %', p_kind;
+  end if;
+  return coalesce(granted, false);
+end $$;
+
+-- Creates the first (owner) admin only if no admin exists — atomic, so two
+-- simultaneous setup requests can't both succeed. Returns null once any admin exists.
+create or replace function public.shop_create_first_admin(p_email text, p_full_name text, p_password_hash text)
+returns uuid
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare new_id uuid;
+begin
+  lock table public.shop_admins in share row exclusive mode;
+  if exists (select 1 from public.shop_admins) then
+    return null;
+  end if;
+  insert into public.shop_admins (email, full_name, role, password_hash)
+  values (lower(trim(p_email)), p_full_name, 'owner', p_password_hash)
+  returning id into new_id;
+  return new_id;
+end $$;
+
+-- ── Lock down shop functions (keep this block LAST) ─────────────────────────
+-- Every shop_* function is server-only: the Next.js server calls them with the
+-- service-role key. Revoke EXECUTE from PUBLIC, anon and authenticated for every
+-- signature (so overloads are covered) and grant it to service_role. Idempotent:
+-- re-running this file also repairs databases created by older versions of it.
+do $$
+declare
+  fn regprocedure;
+begin
+  for fn in
+    select p.oid::regprocedure
+      from pg_proc p
+     where p.pronamespace = 'public'::regnamespace
+       and p.proname like 'shop\_%'
+       and not exists (select 1 from pg_depend d where d.objid = p.oid and d.deptype = 'e') -- skip extension-owned
+  loop
+    execute format('revoke execute on function %s from public', fn);
+    if exists (select 1 from pg_roles where rolname = 'anon') then
+      execute format('revoke execute on function %s from anon', fn);
+    end if;
+    if exists (select 1 from pg_roles where rolname = 'authenticated') then
+      execute format('revoke execute on function %s from authenticated', fn);
+    end if;
+    if exists (select 1 from pg_roles where rolname = 'service_role') then
+      execute format('grant execute on function %s to service_role', fn);
+    end if;
+  end loop;
+end $$;
