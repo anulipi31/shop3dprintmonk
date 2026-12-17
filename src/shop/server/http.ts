@@ -2,35 +2,24 @@ import "server-only";
 import { NextResponse } from "next/server";
 import { ZodError } from "zod";
 import { readJson } from "@/lib/http";
-import { clientIp, rateLimit } from "@/lib/rate-limit";
+import { clientIp, clientKey } from "@/lib/rate-limit";
 import { fieldErrors } from "@/shop/lib/validation";
 import { ShopError } from "./db";
+import { shopRateLimit } from "./limits";
+import { sameOrigin } from "./origin";
+
+export { sameOrigin };
 
 export function json(data: unknown, status = 200, headers?: HeadersInit) {
   return NextResponse.json(data, { status, headers: { "Cache-Control": "no-store", ...headers } });
 }
 
-/**
- * CSRF hardening for cookie-authenticated endpoints: browsers always send Origin
- * (or Sec-Fetch-Site) on cross-site POSTs, so a mismatch is rejected.
- */
-export function sameOrigin(request: Request): boolean {
-  const origin = request.headers.get("origin");
-  const host = request.headers.get("x-forwarded-host") ?? request.headers.get("host");
-  if (origin) {
-    try {
-      return new URL(origin).host === host;
-    } catch {
-      return false;
-    }
-  }
-  const site = request.headers.get("sec-fetch-site");
-  return !site || site === "same-origin" || site === "none";
-}
-
 type Handler = (request: Request, ctx: { ip: string }) => Promise<Response>;
 
-/** Wraps a mutating route: origin check, optional rate limit, uniform error responses. */
+/**
+ * Wraps a route: CSRF same-origin check on every non-GET request (see ./origin.ts),
+ * optional durable rate limit (./limits.ts), uniform error responses.
+ */
 export function route(handler: Handler, opts: { rate?: [string, number, number]; csrf?: boolean } = {}) {
   return async (request: Request) => {
     try {
@@ -38,7 +27,7 @@ export function route(handler: Handler, opts: { rate?: [string, number, number];
       const ip = clientIp(request.headers);
       if (opts.rate) {
         const [name, limit, windowMs] = opts.rate;
-        const rl = rateLimit(`shop:${name}:${ip}`, limit, windowMs);
+        const rl = await shopRateLimit(name, clientKey(request.headers), limit, windowMs);
         if (!rl.ok) return json({ error: "Too many requests. Please wait a moment and try again." }, 429, { "Retry-After": String(rl.retryAfterSec) });
       }
       return await handler(request, { ip });

@@ -34,8 +34,12 @@ export const DUMMY_HASH = ["scrypt", 16384, 8, 1, Buffer.alloc(16).toString("bas
 export const randomToken = (bytes = 32) => randomBytes(bytes).toString("base64url");
 export const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 
+/**
+ * Constant-time string comparison. Both values are hashed to a fixed length first,
+ * so neither the content nor the length of the secret leaks through timing.
+ */
 export function safeEqual(a: string, b: string) {
-  const x = Buffer.from(a);
-  const y = Buffer.from(b);
-  return x.length === y.length && timingSafeEqual(x, y);
+  const x = createHash("sha256").update(a).digest();
+  const y = createHash("sha256").update(b).digest();
+  return timingSafeEqual(x, y) && a.length === b.length;
 }

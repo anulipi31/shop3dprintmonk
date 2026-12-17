@@ -25,6 +25,7 @@ export async function GET(req: Request) {
     db().from("shop_auth_tokens").delete().lt("expires_at", new Date(Date.now() - 7 * 86_400_000).toISOString()),
     db().from("shop_carts").delete().like("owner_key", "g:%").lt("updated_at", new Date(Date.now() - 90 * 86_400_000).toISOString()),
     db().from("shop_webhook_events").delete().lt("received_at", new Date(Date.now() - 30 * 86_400_000).toISOString()),
+    db().from("shop_rate_limits").delete().lt("expires_at", now), // expired rate-limit windows
   ]);
   return json({ ok: true, ...orders, tracking });
 }

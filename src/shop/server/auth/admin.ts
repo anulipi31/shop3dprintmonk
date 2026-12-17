@@ -1,4 +1,5 @@
 import "server-only";
+import { reserveLoginAttempt } from "../limits";
 import { cache } from "react";
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
@@ -101,6 +102,9 @@ export async function endAdminSession() {
   store.set(ADMIN_COOKIE, "", { httpOnly: true, secure: shopEnv.isProd, sameSite: "strict", path: "/", maxAge: 0 });
 }
 
+const ADMIN_MAX_FAILED = 5;
+const ADMIN_LOCK_MINUTES = 30;
+
 type AdminRow = { id: string; email: string; full_name: string; role: AdminRole; status: string; password_hash: string; failed_logins: number; locked_until: string | null };
 
 export async function authenticateAdmin(email: string, password: string) {
@@ -110,13 +114,18 @@ export async function authenticateAdmin(email: string, password: string) {
     await verifyPassword(password, DUMMY_HASH);
     throw new ShopError("Incorrect email or password.", 401);
   }
-  if (row.locked_until && new Date(row.locked_until) > new Date()) throw new ShopError("Account temporarily locked after failed attempts. Try again in 30 minutes or reset your password.", 429);
+  // Reserve the attempt atomically before checking the password: at most 5 tries per lock period,
+  // even when many requests arrive at once on different serverless instances.
+  const attempt = await reserveLoginAttempt("admin", row.id, ADMIN_MAX_FAILED, ADMIN_LOCK_MINUTES, row.locked_until);
+  if (!attempt.allowed) throw new ShopError("Account temporarily locked after failed attempts. Try again in 30 minutes or reset your password.", 429);
   if (!(await verifyPassword(password, row.password_hash))) {
-    const failed = row.failed_logins + 1;
-    await db()
-      .from("shop_admins")
-      .update({ failed_logins: failed >= 5 ? 0 : failed, locked_until: failed >= 5 ? new Date(Date.now() + 30 * 60_000).toISOString() : null })
-      .eq("id", row.id);
+    if (!attempt.reserved) {
+      const failed = row.failed_logins + 1;
+      await db()
+        .from("shop_admins")
+        .update({ failed_logins: failed >= ADMIN_MAX_FAILED ? 0 : failed, locked_until: failed >= ADMIN_MAX_FAILED ? new Date(Date.now() + ADMIN_LOCK_MINUTES * 60_000).toISOString() : null })
+        .eq("id", row.id);
+    }
     await audit(null, "admin.login_failed", "admin", row.id);
     throw new ShopError("Incorrect email or password.", 401);
   }

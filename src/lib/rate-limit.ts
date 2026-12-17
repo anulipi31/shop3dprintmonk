@@ -24,10 +24,35 @@ export function rateLimit(key: string, limit: number, windowMs: number): { ok: b
   return { ok: true, retryAfterSec: 0 };
 }
 
+const ipLike = (v: string | null | undefined) => {
+  const s = v?.trim();
+  return s && /^[0-9a-f:.]{3,45}$/i.test(s) ? s : null;
+};
+
+/**
+ * Real visitor IP from headers set by the hosting proxy — never the client-controlled
+ * left side of X-Forwarded-For (a visitor could put any value there and dodge per-IP
+ * limits). TRUSTED_IP_HEADER pins the header for hosts not covered below.
+ * Returns "unknown" when the host passes no IP; use clientKey() for rate-limit keys.
+ */
 export function clientIp(headers: Headers): string {
-  // Prefer the header set by our own reverse proxy (Nginx/Hostinger: X-Real-IP = remote address).
-  // X-Forwarded-For's first entry can be supplied by the client, so it is only a fallback.
-  return headers.get("x-real-ip") || headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  const pinned = process.env.TRUSTED_IP_HEADER?.toLowerCase();
+  if (pinned) return ipLike(headers.get(pinned)?.split(",").pop()) ?? "unknown";
+  return (
+    ipLike(headers.get("x-nf-client-connection-ip")) || // Netlify
+    ipLike(headers.get("x-real-ip")) || // Nginx / Hostinger
+    ipLike(headers.get("x-forwarded-for")?.split(",").pop()) || // entry appended by the nearest proxy
+    "unknown"
+  );
+}
+
+/**
+ * Stable, private per-visitor key for rate limiting. When the host gives no IP,
+ * visitors are told apart by browser headers instead of all sharing one bucket.
+ */
+export function clientKey(headers: Headers): string {
+  const ip = clientIp(headers);
+  return hashIp(ip !== "unknown" ? ip : `anon|${headers.get("user-agent") ?? ""}|${headers.get("accept-language") ?? ""}`);
 }
 
 /** We store a salted hash, never the raw IP address. */

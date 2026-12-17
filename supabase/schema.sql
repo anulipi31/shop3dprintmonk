@@ -5,6 +5,20 @@
 
 create extension if not exists pgcrypto;
 
+-- ── Function privileges: secure by default ─────────────────────────────────
+-- Supabase grants EXECUTE on new public functions to anon/authenticated, and
+-- PostgreSQL grants it to PUBLIC. This site never calls database functions from
+-- the browser, so new functions are not executable by those roles by default.
+do $$ begin
+  if exists (select 1 from pg_roles where rolname = 'anon') then
+    execute 'alter default privileges in schema public revoke execute on functions from anon';
+  end if;
+  if exists (select 1 from pg_roles where rolname = 'authenticated') then
+    execute 'alter default privileges in schema public revoke execute on functions from authenticated';
+  end if;
+end $$;
+alter default privileges revoke execute on functions from public;
+
 -- Lifecycle of an enquiry. Later stages support future order tracking.
 do $$ begin
   create type enquiry_status as enum (
@@ -202,3 +216,29 @@ on conflict (id) do update set public = false, file_size_limit = null;
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values ('portfolio', 'portfolio', true, 10485760, array['image/jpeg', 'image/png', 'image/webp', 'image/avif'])
 on conflict (id) do update set public = true;
+
+-- ── Lock down this file's functions (keep this block LAST) ──────────────────
+-- touch_updated_at and log_enquiry_status are trigger functions (triggers fire
+-- regardless of EXECUTE privileges); nothing should call them through the API.
+do $$
+declare
+  fn regprocedure;
+begin
+  for fn in
+    select p.oid::regprocedure
+      from pg_proc p
+     where p.pronamespace = 'public'::regnamespace
+       and p.proname in ('touch_updated_at', 'log_enquiry_status')
+  loop
+    execute format('revoke execute on function %s from public', fn);
+    if exists (select 1 from pg_roles where rolname = 'anon') then
+      execute format('revoke execute on function %s from anon', fn);
+    end if;
+    if exists (select 1 from pg_roles where rolname = 'authenticated') then
+      execute format('revoke execute on function %s from authenticated', fn);
+    end if;
+    if exists (select 1 from pg_roles where rolname = 'service_role') then
+      execute format('grant execute on function %s to service_role', fn);
+    end if;
+  end loop;
+end $$;
