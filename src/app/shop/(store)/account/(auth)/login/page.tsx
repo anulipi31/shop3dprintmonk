@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
-import { LoginForm, safeNext } from "@/shop/components/account/AuthForms";
+import { LoginForm } from "@/shop/components/account/AuthForms";
+import { safeNext } from "@/shop/lib/redirect";
 import { noIndex } from "@/shop/seo";
 import { getCustomer } from "@/shop/server/auth/customer";
 

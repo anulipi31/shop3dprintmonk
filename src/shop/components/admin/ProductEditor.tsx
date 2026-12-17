@@ -6,18 +6,12 @@ import { useState } from "react";
 import { ArrowDown, ArrowUp, Box, ExternalLink, GripVertical, ImagePlus, LoaderCircle, Plus, Trash2, Wand2 } from "lucide-react";
 import { shopHref } from "@/shop/config";
 import { slugify } from "@/shop/lib/slug";
+import { blankVariant, type EditorImage, type EditorProduct, type EditorVariant } from "@/shop/lib/product-editor";
 import type { CustomizationOption } from "@/shop/lib/types";
 import { saveProductAction } from "@/shop/server/admin/actions";
 import { Btn, F, inputCls, ResultNote, Toggle, useAdminAction } from "./kit";
 
-export type EditorVariant = { id?: string | null; sku: string; title: string; options: Record<string, string>; price: string; salePrice: string; stock: string; trackInventory: boolean; lowStockThreshold: string; weightG: string; isActive: boolean };
-export type EditorImage = { id?: string | null; url: string; storagePath?: string | null; alt: string };
-export type EditorProduct = {
-  id?: string | null; name: string; slug: string; shortDescription: string; description: string; categoryId: string; status: "draft" | "active" | "archived"; publishAt: string;
-  printTechnology: string; material: string; finish: string; colors: string; lengthMm: string; widthMm: string; heightMm: string; weightG: string; hsnCode: string; gstRate: string;
-  specifications: { label: string; value: string }[]; customization: CustomizationOption[]; leadTimeDays: string; isFeatured: boolean; isBestseller: boolean; isNew: boolean; tags: string;
-  modelUrl: string; seoTitle: string; seoDescription: string; images: EditorImage[]; variants: EditorVariant[]; collectionIds: string[]; optionNames: string[];
-};
+export type { EditorImage, EditorProduct, EditorVariant };
 
 /** ISO timestamp → value for <input type=datetime-local> in the admin's own timezone. */
 const toLocalInput = (iso: string) => {
@@ -25,8 +19,6 @@ const toLocalInput = (iso: string) => {
   const d = new Date(iso);
   return new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 };
-
-export const blankVariant = (): EditorVariant => ({ sku: "", title: "Default", options: {}, price: "", salePrice: "", stock: "0", trackInventory: true, lowStockThreshold: "5", weightG: "", isActive: true });
 
 async function upload(file: File, folder: string): Promise<{ url: string; path: string }> {
   const fd = new FormData();

@@ -1,5 +1,5 @@
 import "server-only";
-import type { EditorProduct } from "@/shop/components/admin/ProductEditor";
+import type { EditorProduct } from "@/shop/lib/product-editor";
 import { parseCustomizationOptions } from "@/shop/lib/customization";
 import { db } from "../db";
 

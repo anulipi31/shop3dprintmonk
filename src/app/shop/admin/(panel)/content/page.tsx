@@ -1,5 +1,6 @@
 import { PageTitle } from "@/shop/components/admin/kit";
-import { BannerManager, CollectionManager, HOMEPAGE_FIELDS, SettingsSectionForm, type BannerRow, type CollectionRow } from "@/shop/components/admin/ContentSettings";
+import { BannerManager, CollectionManager, SettingsSectionForm, type BannerRow, type CollectionRow } from "@/shop/components/admin/ContentSettings";
+import { HOMEPAGE_FIELDS } from "@/shop/lib/settings-fields";
 import { requireAdminPage } from "@/shop/server/auth/admin";
 import { db } from "@/shop/server/db";
 import { getSettings } from "@/shop/server/settings";
