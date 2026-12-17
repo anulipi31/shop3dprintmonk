@@ -1,5 +1,6 @@
 import { PageTitle } from "@/shop/components/admin/kit";
-import { blankVariant, ProductEditor } from "@/shop/components/admin/ProductEditor";
+import { ProductEditor } from "@/shop/components/admin/ProductEditor";
+import { blankVariant } from "@/shop/lib/product-editor";
 import { requireAdminPage } from "@/shop/server/auth/admin";
 import { editorLookups } from "@/shop/server/admin/editor-data";
 

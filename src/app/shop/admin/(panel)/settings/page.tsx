@@ -1,5 +1,6 @@
 import { PageTitle } from "@/shop/components/admin/kit";
-import { SETTINGS_SECTIONS, SettingsSectionForm, ShippingMethodsForm } from "@/shop/components/admin/ContentSettings";
+import { SettingsSectionForm, ShippingMethodsForm } from "@/shop/components/admin/ContentSettings";
+import { SETTINGS_SECTIONS } from "@/shop/lib/settings-fields";
 import { Notice } from "@/shop/components/ui";
 import { requireAdminPage } from "@/shop/server/auth/admin";
 import { shopIntegrations } from "@/shop/server/env";

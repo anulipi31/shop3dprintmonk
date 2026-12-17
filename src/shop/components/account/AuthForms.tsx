@@ -5,12 +5,10 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Eye, EyeOff, LoaderCircle } from "lucide-react";
 import { shopHref } from "@/shop/config";
+import { safeNext } from "@/shop/lib/redirect";
 import { api, ApiError } from "../api";
 import { useShop } from "../ShopProvider";
 import { Notice } from "../ui";
-
-/** Only allow same-site relative redirects after sign-in (prevents open redirects). */
-export const safeNext = (n: string | null | undefined) => (n && /^\/(?!\/)[\w\-./?=&#%]*$/.test(n) ? shopHref(n) : shopHref("/account"));
 
 function Field({ label, type = "text", value, onChange, error, autoComplete, hint }: { label: string; type?: string; value: string; onChange: (v: string) => void; error?: string; autoComplete?: string; hint?: string }) {
   const [show, setShow] = useState(false);
