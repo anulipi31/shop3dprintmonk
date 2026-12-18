@@ -12,12 +12,12 @@ export default async function EditProduct({ params }: { params: Promise<{ id: st
   await requireAdminPage("products");
   const { id } = await params;
   if (!/^[0-9a-f-]{36}$/.test(id)) notFound();
-  const [product, { categories, collections, gift }] = await Promise.all([loadEditorProduct(id), editorLookups()]);
+  const [product, { categories, collections, gift, bulk }] = await Promise.all([loadEditorProduct(id), editorLookups()]);
   if (!product) notFound();
   return (
     <>
       <PageTitle title={product.name} subtitle={<Link href={shopHref(`/admin/inventory?product=${id}`)} className="text-accent-ink underline">Stock history</Link>} />
-      <ProductEditor key={id} initial={product} categories={categories} collections={collections} gift={gift} />
+      <ProductEditor key={id} initial={product} categories={categories} collections={collections} gift={gift} bulk={bulk} />
     </>
   );
 }

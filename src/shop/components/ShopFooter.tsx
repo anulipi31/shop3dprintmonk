@@ -41,6 +41,7 @@ export function ShopFooter({ settings, categories }: { settings: ShopSettings; c
           <FooterLink href={shopHref("/policies/returns-refunds")}>Returns & refunds</FooterLink>
           <FooterLink href={shopHref("/policies/terms")}>Terms & conditions</FooterLink>
           <FooterLink href={shopHref("/policies/privacy")}>Privacy policy</FooterLink>
+          {settings.storefront.customPrintEnabled && <FooterLink href={shopHref("/custom-print")}>Upload & print your model</FooterLink>}
           <FooterLink href={mainSiteHref("/get-a-quote")}>Custom printing quote</FooterLink>
         </FooterCol>
         <FooterCol title="Contact">

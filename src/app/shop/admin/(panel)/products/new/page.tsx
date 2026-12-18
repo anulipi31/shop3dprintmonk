@@ -8,17 +8,17 @@ export const metadata = { title: "New product" };
 
 export default async function NewProduct() {
   await requireAdminPage("products");
-  const { categories, collections, gift } = await editorLookups();
+  const { categories, collections, gift, bulk } = await editorLookups();
   return (
     <>
       <PageTitle title="Add product" />
       <ProductEditor
         categories={categories}
-        collections={collections} gift={gift}
+        collections={collections} gift={gift} bulk={bulk}
         initial={{
           name: "", slug: "", shortDescription: "", description: "", categoryId: "", status: "draft", publishAt: "", printTechnology: "fdm", material: "PLA", finish: "", colors: "",
           lengthMm: "", widthMm: "", heightMm: "", weightG: "", hsnCode: "3926", gstRate: "18", specifications: [], customization: [], leadTimeDays: "2",
-          isFeatured: false, isBestseller: false, isNew: true, tags: "", modelUrl: "", seoTitle: "", seoDescription: "", images: [], variants: [blankVariant()], collectionIds: [], optionNames: [], media: [], swatches: {}, giftRecipients: [], giftOccasions: [],
+          isFeatured: false, isBestseller: false, isNew: true, tags: "", modelUrl: "", seoTitle: "", seoDescription: "", images: [], variants: [blankVariant()], collectionIds: [], optionNames: [], media: [], swatches: {}, giftRecipients: [], giftOccasions: [], bulkTiers: "", bulkQuoteMinQty: "",
         }}
       />
     </>

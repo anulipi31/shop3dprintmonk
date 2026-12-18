@@ -23,6 +23,8 @@ export type OrderItemRow = {
   id: string; product_id: string | null; variant_id: string | null; product_name: string; variant_title: string | null; sku: string | null;
   image_url: string | null; hsn_code: string | null; quantity: number; unit_price: number; customization: Record<string, unknown>;
   line_subtotal: number; discount: number; tax_rate: number; tax_amount: number; line_total: number;
+  /** Upload-to-buy custom print (Phase 2), null for catalogue items. */
+  custom_print_id?: string | null;
 };
 export type TrackingEvent = { status: string; location: string | null; at: string | null; instructions: string | null; type: string | null };
 export type ShipmentRow = {
@@ -32,6 +34,8 @@ export type ShipmentRow = {
 export type OrderRow = {
   id: string; order_number: string; access_key: string; owner_key: string | null; customer_id: string | null; email: string; phone: string; customer_name: string;
   status: OrderStatus; payment_status: PaymentStatus; payment_method: PaymentMethod; advance_amount: number;
+  /** Set when the order was paid through a quote pay link (Phase 2). */
+  pay_link_id?: string | null;
   shipping_address: notify.EmailOrder["shipping_address"]; billing_address: notify.EmailOrder["shipping_address"];
   gstin: string | null; business_name: string | null; shipping_method: string; shipping_method_label: string | null;
   estimated_delivery_from: string | null; estimated_delivery_to: string | null;
@@ -144,8 +148,17 @@ export async function finalizePaidOrder(orderId: string, p: { providerOrderId: s
   // Partial COD: only the advance is paid; the invoice is issued once the balance is collected on delivery.
   if (settings.tax.enableGstInvoice && !res.advance) await db().rpc("shop_assign_invoice_number", { p_order_id: orderId, p_prefix: settings.store.invoicePrefix });
   const o = await getOrderById(orderId);
+  if (o?.pay_link_id) await markQuoteApproved(o.pay_link_id);
   if (o) await afterConfirmed(o, true);
   return { transitioned: true };
+}
+
+/** A paid pay link moves its enquiry (if any) to "approved". Best effort: the order is already paid. */
+async function markQuoteApproved(payLinkId: string) {
+  const { data } = await db().from("shop_pay_links").select("enquiry_id").eq("id", payLinkId).maybeSingle();
+  if (!data?.enquiry_id) return;
+  await db().from("enquiries").update({ status: "approved" }).eq("id", data.enquiry_id).in("status", ["received", "under_review", "quotation_sent"])
+    .then(({ error }) => error && console.error("[shop] enquiry status update failed:", error.message));
 }
 
 export async function recordPaymentFailure(orderId: string, payment: razorpay.RazorpayPayment) {

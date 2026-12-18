@@ -15,11 +15,12 @@ The Shop is a full ecommerce application built into this Next.js project. It is 
 | --- | --- |
 | **Storefront** | Homepage driven by the admin (hero slides, promo banners, category tiles, featured, bestsellers, new arrivals, collections, newsletter). Catalogue with categories and subcategories, full-text search with live suggestions, filters (price, stock, sale, material, FDM/SLA), sorting (relevance, popularity, newest, price, rating), pagination, quick view, wishlist, related products. |
 | **Product page** | Gallery with thumbnails, **videos and printing timelapses**, optional interactive **3D model viewer** (STL/OBJ/3MF, reuses the site's viewer), colour swatches, size comparison, live personalisation preview, "Frequently bought together" bundles, "Customers also bought", recently viewed (see §3.9), variants (size, colour, material…), stock status, quantity, Add to cart / Buy now, **personalisation options** (text, choices, add-ons with surcharges), PIN-code delivery-date check, specifications (material, finish, technology, dimensions, weight, lead time, HSN), reviews with rating distribution, structured data (Product, Offer, AggregateRating, BreadcrumbList). |
-| **Cart** | Server-side cart for guests (cookie) and customers (follows them across devices; guest cart merges at sign-in), quantity updates, save for later, coupon codes, free-shipping progress, GST shown, live stock checks. |
+| **Cart** | Server-side cart for guests (cookie) and customers (follows them across devices; guest cart merges at sign-in), quantity updates, save for later, coupon codes, free-shipping progress, GST shown, live stock checks, bulk quantity discounts and uploaded custom prints (§3.10). |
+| **Custom printing & B2B** | Upload-to-buy custom prints priced on the server from the measured model, quote-to-order pay links (`/pay/<secret>`), bulk quantity tiers and "Request bulk quote" (§3.10). All off by default. |
 | **Checkout** | Contact → shipping address → billing / GSTIN → delivery method with dates → payment (Razorpay, COD, or partial COD: part online, rest on delivery) → review. Guest checkout or account, optional account creation, saved addresses, Indian mobile / PIN / GSTIN validation (incl. GSTIN checksum), CGST+SGST vs IGST by place of supply, COD rules (fee, max value, PIN serviceability, no COD for personalised items). |
 | **Orders** | Confirmation page & emails, secret order links for guests, status timeline, shipment tracking links, GST invoice (print / save as PDF / download), retry payment, customer cancellation (with automatic refund), buy again. |
 | **Accounts** | Register, sign in/out, email verification, forgot/reset password, profile, password change (signs out other devices), address book, order history, wishlist, account deletion request. |
-| **Admin** | Separate login with roles (owner/manager/staff), dashboard with date filters and revenue chart, products (multi-image upload & reordering, variants generator, SKUs, stock, sale prices, dimensions/weight, specs, personalisation builder, GST/HSN, SEO, scheduling, featured/bestseller/new, CSV import/export), categories, collections, banners & homepage sections, orders (search, filters, status workflow, payment confirmation, shipments & tracking, Shiprocket, invoices, refunds, cancellations, notes, CSV export), customers (profile, orders, addresses, notes, suspend, GDPR/DPDP erasure, CSV export), inventory (low/out filters, adjustments, movement history), discounts, reviews moderation, team & activity log, store settings (business/GST, tax, payments, shipping methods & rates, PIN rules, notifications, policies). |
+| **Admin** | Separate login with roles (owner/manager/staff; pay links need the `quotes` permission: owner and manager), dashboard with date filters and revenue chart, products (multi-image upload & reordering, variants generator, SKUs, stock, sale prices, dimensions/weight, specs, personalisation builder, GST/HSN, SEO, scheduling, featured/bestseller/new, CSV import/export), categories, collections, banners & homepage sections, orders (search, filters, status workflow, payment confirmation, shipments & tracking, Shiprocket, invoices, refunds, cancellations, notes, CSV export), customers (profile, orders, addresses, notes, suspend, GDPR/DPDP erasure, CSV export), inventory (low/out filters, adjustments, movement history), discounts, reviews moderation, team & activity log, store settings (business/GST, tax, payments, shipping methods & rates, PIN rules, notifications, policies). |
 | **Emails** | Welcome + verification, verification resend, password reset (customer & admin), order confirmation, payment received, payment failed (retry link), shipped (tracking), delivered, cancelled, refund processed, admin new-order alert, low-stock alert. Sent through the site's existing Resend setup. |
 
 ## 2. Architecture
@@ -206,7 +207,7 @@ curl -s https://www.3dprintmonk.com/shop/api/cron -H "Authorization: Bearer $CRO
 ```
 
 It releases stock from unpaid orders (after checking Razorpay), syncs Delhivery tracking, and cleans up expired sessions,
-tokens and abandoned guest carts. Keep the existing daily `/api/cron/cleanup-uploads` job too.
+tokens, abandoned guest carts and unbought custom-print uploads (§3.10). Keep the existing daily `/api/cron/cleanup-uploads` job too.
 
 ### 3.6 Email
 
@@ -325,6 +326,87 @@ product) also deletes its files. The site's CSP allows `media-src` from the Supa
 policies — server only); `shop_variants.length_mm/width_mm/height_mm/size_reference_url`;
 `shop_products.option_swatches/gift_recipients/gift_occasions`; function `shop_also_bought` (service role only).
 
+### 3.10 Custom printing, quote pay links and bulk pricing
+
+All three are **off by default** (Admin → Store settings → *Storefront features*). They need no new
+environment variables: custom prints use the existing private quote bucket (`SUPABASE_QUOTE_BUCKET`,
+default `quote-uploads`) and pay links use Razorpay (§3.3). The Integrations card shows
+"Private model storage (custom print)" as configured when Supabase is.
+
+| Feature | Setting | Where it's set up | What customers see |
+| --- | --- | --- | --- |
+| **Custom print** (`/custom-print`) | **off** (`customPrintEnabled`), colours in `customPrintColours` | Materials and their ₹/g rates: Supabase `materials` (same as the quote form), else `src/config/pricing.ts` | Upload an STL / OBJ / 3MF (up to 50 MB, or `UPLOAD_MAX_FILE_MB` if lower), see it in 3D, pick process, material, colour, quality (draft / standard / fine) and quantity, see the price, add a "Custom 3D print" line to the cart. Prepaid only. Linked from the shop footer and sitemap while on; a 404 while off. |
+| **Pay links** (`/pay/<secret>`) | **off** (`payLinksEnabled`) | **Admin → Pay links** (permission: `quotes` — owner and manager) | A page with the fixed items, delivery and total, the validity date, an address form and "Pay securely" (Razorpay). |
+| **Bulk / B2B tiers** | **off** (`bulkTiersEnabled`) | Product editor → *Bulk / B2B pricing* (`10:5, 50:12` = 10+ pieces 5 % off, 50+ 12 % off); per-variant tiers with *Bulk tiers per variant* | "Buy more, save more" table on the product page, the discount in the cart and checkout ("Bulk discount"). |
+| **Request bulk quote** | `bulkQuoteMinQty` (default 100; 0 = off), per product *"Request bulk quote" from* | Product editor → *Bulk / B2B pricing* | "Need 100+ pieces? Request a bulk quote" on the product page, and a **Request bulk quote** button once the quantity reaches the threshold (or the cart maximum). Creates an enquiry of type `bulk` in the main site's `enquiries` table and emails the team and the customer. |
+
+**Custom print — how the price is made (never from the browser)**
+
+1. The browser asks for a signed upload URL (`POST /api/custom-print`, step `sign`). STEP files and files
+   over the size limit are sent to the quote form instead. The file goes straight to the **private**
+   bucket under `shop-custom/<shopper>/…` (the shopper folder is a hash of their cart identity).
+2. Step `measure`: the server downloads the stored file, checks the real type from its bytes (same
+   sniffing as the quote form), parses it on the server (`src/shop/lib/model-parse.ts`: binary/ASCII STL,
+   OBJ, 3MF with components, transforms and units; zip-bomb and 2 million-triangle limits) and measures it
+   with the site's `analyzeTriangles`. Bad files are deleted. The measurement is stored in `shop_custom_prints`.
+3. Steps `price` / `add`: `priceCustomPrint()` runs the main site's `estimate()` with live material
+   rates, then the quality factor (draft × 0.9, fine × 1.3), the ₹300 minimum and GST when prices include
+   tax. Anything the instant estimate would send to a person — more than 20 pieces, over ₹25,000,
+   unreadable or empty models, unknown materials, very detailed meshes — shows **Request a quote**.
+4. The cart line's price is the one stored when it was added. `shop_place_order` locks the print and
+   refuses the order if the print isn't in this shopper's cart at that price and quantity, or was already
+   ordered (`SHOP_CUSTOM_CHANGED`). The print is reserved while the payment is pending and marked
+   `ordered` by `shop_mark_order_paid`.
+5. Custom prints can't be paid in cash (COD and partial COD are hidden, like personalised items),
+   coupons never apply to them, and their quantity can't be changed in the cart (remove and price again).
+6. The admin order page shows the model's size and a **Download model** link (signed, 1 hour).
+7. The shop cron (§3.5) deletes prints nobody bought after 30 days, and uploads that were never measured
+   after a day.
+
+**Pay links — quote to order**
+
+- Admin → Pay links → *New pay link*: optionally start from a recent enquiry (prefills name, email,
+  phone, title, quantity and quoted amount), enter items (description, quantity, unit price in the store's
+  price convention, GST %, HSN), delivery charge, validity (1–90 days) and a note. The link is shown
+  **once** (only a SHA-256 of the secret is stored) and can be emailed to the customer. *New link*
+  re-issues it (the old URL stops working); *Cancel* stops it. All actions are audit-logged.
+- Linking an enquiry moves it to `quotation_sent`; paying moves it to `approved`.
+- Paying creates a normal shop order (`shop_orders.pay_link_id`, items without a product) through
+  `shop_place_order`, which checks under a row lock that the link is active and unexpired and allows one
+  live order per link. `shop_mark_order_paid` marks the link `used`, so it works only once; opening it
+  afterwards shows "This order has been paid" with a link to the order. A new attempt with a corrected
+  address cancels the earlier unpaid order. Pay-link orders are prepaid only, never touch the
+  customer's cart and get no coupons.
+- The page is `noindex` and sends no referrer, so the secret doesn't leak.
+
+**Bulk tiers — pricing rules (server-side, in `computeTotals`)**
+
+- The best tier reached by the pooled quantity applies: product-level tiers pool every option and
+  personalisation of the product; variant tiers count that variant only and override the product's.
+- Order: bulk tiers → bundles (on the price after the tier) → coupons (on the price after both; a coupon's
+  minimum order is still checked on the full value) → shipping → GST. A line is never discounted below zero.
+- Tiers apply only while `bulkTiersEnabled` is on; turning it off restores normal prices immediately.
+
+**Database (in `shop-schema.sql`, v4 block)**: `shop_products.bulk_tiers / bulk_quote_min_qty`,
+`shop_variants.bulk_tiers`, tables `shop_custom_prints` and `shop_pay_links` (RLS on, no policies),
+`shop_order_items.custom_print_id`, `shop_orders.pay_link_id`, function `shop_expire_custom_prints`
+(service role only). `shop_place_order` and `shop_mark_order_paid` were extended for custom prints and
+pay links; catalogue orders behave exactly as before.
+
+**Manual test**
+
+1. Store settings: turn on *Custom print*, *Pay links*, *Bulk / B2B quantity discounts*.
+2. `/shop/custom-print` at 375 px: upload an STL → 3D preview and size → change material, quality,
+   quantity (price updates) → set quantity 21 → "Request a quote" → back to 1 → Add to cart. Upload a
+   `.step` file → quote message. Checkout: COD is hidden; pay with Razorpay test UPI; admin order shows
+   *Download model*.
+3. Product editor: tiers `10:5, 50:12` → product page shows the table → add 10 → cart shows
+   "Bulk discount". Set *"Request bulk quote" from* 20 → submit the form → enquiry appears in Supabase
+   `enquiries` (type bulk) and emails go out.
+4. Admin → Pay links: create a link (validity 1 day) → open it in a private window → pay → link shows
+   "paid", second payment impossible; the order has the quote items. Cancel another link → its page says
+   cancelled.
+
 ## 4. Environment variables (shop)
 
 All documented in `.env.example`. ★ = secret.
@@ -402,8 +484,13 @@ it repairs them.
 - `src/shop/lib/discovery.test.ts` — preview fitting, swatches, recently viewed list, gift finder
   filters, video type sniffing, size comparison.
 - `supabase/tests/discovery.test.sql` — RLS on every `shop_*` table, `shop_also_bought`, bundle and media constraints.
+- `src/shop/lib/phase2.test.ts` — bulk tiers in `computeTotals` (pooling, coupons and bundles on the
+  tier price, GST, coupons never on custom prints), tier text parsing, server model readers (STL/OBJ/3MF,
+  units, transforms, limits), custom print pricing and quote fallbacks, pay link totals, states and validation.
+- `supabase/tests/custom-print.test.sql` — custom print price/owner/status checks in `shop_place_order`,
+  single use after payment, pay link expiry / one live order / used after payment, cleanup function.
 - `src/shop/server/server.test.ts` — scrypt hashing, Razorpay checkout & webhook signatures,
-  invoice amount-in-words, delivery estimates, role permissions.
+  invoice amount-in-words, delivery estimates, role permissions (incl. `quotes` for pay links).
 - The SQL functions were exercised against PostgreSQL 16 (idempotent checkout, out-of-stock
   rollback, coupon limits, idempotent payment, single invoice number, single stock release,
   negative-stock guard).

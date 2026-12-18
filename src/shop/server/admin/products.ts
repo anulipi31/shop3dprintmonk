@@ -1,5 +1,6 @@
 import "server-only";
 import { z } from "zod";
+import { parseTiersText } from "@/shop/lib/bulk";
 import { slugify } from "@/shop/lib/slug";
 import { csvObjects, toCsv } from "@/shop/lib/csv";
 import { db, must, ShopError } from "../db";
@@ -28,6 +29,20 @@ const previewSchema = z
   .transform((p) => ({ ...p, w: Math.min(p.w, 100 - p.x), h: Math.min(p.h, 100 - p.y) }));
 
 const optDim = z.union([z.literal(""), z.null(), z.coerce.number().min(0).max(100_000)]).transform((v) => (v === "" || v == null ? null : Number(v)));
+/** Bulk tiers typed as "10:5, 50:12" (quantity:percent). Empty = none. */
+const tiersText = z
+  .string()
+  .max(300)
+  .optional()
+  .nullable()
+  .transform((v, ctx) => {
+    const r = parseTiersText(v ?? "");
+    if (!r.ok) {
+      ctx.addIssue({ code: "custom", message: r.error });
+      return z.NEVER;
+    }
+    return r.tiers;
+  });
 const tagList = z.array(z.string().trim().min(1).max(40)).max(20).default([]);
 
 const customizationSchema = z.array(
@@ -87,6 +102,7 @@ export const productInputSchema = z
           widthMm: optDim,
           heightMm: optDim,
           sizeReferenceUrl: optionalStorageUrl,
+          bulkTiers: tiersText,
         }),
       )
       .min(1, "Add at least one variant (price & stock)")
@@ -112,6 +128,8 @@ export const productInputSchema = z
       .transform((r) => Object.fromEntries(Object.entries(r).filter(([, v]) => v.hex || v.imageUrl).slice(0, 100))),
     giftRecipients: tagList,
     giftOccasions: tagList,
+    bulkTiers: tiersText,
+    bulkQuoteMinQty: z.union([z.literal(""), z.null(), z.coerce.number().int().min(2, "At least 2").max(100000)]).optional().transform((v) => (v === "" || v == null ? null : v)),
   })
   .superRefine((p, ctx) => {
     const skus = new Set<string>();
@@ -142,6 +160,7 @@ export async function saveProduct(raw: unknown, adminId: string) {
     weight_g: p.weightG, hsn_code: p.hsnCode, gst_rate: p.gstRate, specifications: p.specifications, customization: p.customization, lead_time_days: p.leadTimeDays,
     is_featured: p.isFeatured, is_bestseller: p.isBestseller, is_new: p.isNew, tags: p.tags, model_url: p.modelUrl, seo_title: p.seoTitle, seo_description: p.seoDescription,
     option_swatches: p.swatches, gift_recipients: p.giftRecipients, gift_occasions: p.giftOccasions,
+    bulk_tiers: p.bulkTiers, bulk_quote_min_qty: p.bulkQuoteMinQty,
   };
   const saved = p.id
     ? await db().from("shop_products").update(row).eq("id", p.id).select("id").single()
@@ -184,7 +203,7 @@ export async function saveProduct(raw: unknown, adminId: string) {
   const keepV = new Set(p.variants.map((v) => v.id).filter(Boolean));
   for (const old of oldVariants ?? []) if (!keepV.has(old.id)) await db().from("shop_variants").delete().eq("id", old.id);
   for (const [n, v] of p.variants.entries()) {
-    const r = { product_id: productId, sku: v.sku, title: v.title, options: v.options, price: v.price, sale_price: v.salePrice, track_inventory: v.trackInventory, low_stock_threshold: v.lowStockThreshold, weight_g: v.weightG, is_active: v.isActive, sort_order: n, length_mm: v.lengthMm, width_mm: v.widthMm, height_mm: v.heightMm, size_reference_url: v.sizeReferenceUrl };
+    const r = { product_id: productId, sku: v.sku, title: v.title, options: v.options, price: v.price, sale_price: v.salePrice, track_inventory: v.trackInventory, low_stock_threshold: v.lowStockThreshold, weight_g: v.weightG, is_active: v.isActive, sort_order: n, length_mm: v.lengthMm, width_mm: v.widthMm, height_mm: v.heightMm, size_reference_url: v.sizeReferenceUrl, bulk_tiers: v.bulkTiers.length ? v.bulkTiers : null };
     if (v.id && oldById.has(v.id)) {
       const res = await db().from("shop_variants").update(r).eq("id", v.id);
       if (res.error?.code === "23505") throw new ShopError(`SKU ${v.sku} is already used by another product.`, 409, "sku");

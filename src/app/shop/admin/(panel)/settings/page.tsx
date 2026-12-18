@@ -19,6 +19,7 @@ export default async function SettingsAdmin() {
     ["Razorpay webhook secret", shopIntegrations.razorpayWebhook],
     ["Delhivery tracking", shopIntegrations.delhivery],
     ["Shiprocket (optional)", shopIntegrations.shiprocket],
+    ["Private model storage (custom print)", integrations.database],
   ] as const;
   return (
     <>

@@ -587,6 +587,9 @@ declare
   v_used       integer;
   v_prior      integer;
   v_stock      integer;
+  v_link       record;
+  v_link_id    uuid;
+  v_print      record;
 begin
   if p_order->>'idempotency_key' is not null then
     select id, order_number into v_existing from shop_orders where idempotency_key = p_order->>'idempotency_key';
@@ -595,8 +598,50 @@ begin
     end if;
   end if;
 
+  -- Lines without a variant are only allowed for custom prints and pay-link orders (Phase 2).
+  if exists (select 1 from jsonb_array_elements(p_items) e
+              where nullif(e.value->>'variant_id', '') is null
+                and nullif(e.value->>'custom_print_id', '') is null
+                and nullif(p_order->>'pay_link_id', '') is null) then
+    raise exception 'SHOP_UNAVAILABLE:item';
+  end if;
+
+  -- Pay link: must be active and unexpired; one live order per link.
+  if nullif(p_order->>'pay_link_id', '') is not null then
+    select * into v_link from shop_pay_links where id = (p_order->>'pay_link_id')::uuid for update;
+    if not found or v_link.status <> 'active' or v_link.valid_until <= now() then
+      raise exception 'SHOP_PAY_LINK_INVALID';
+    end if;
+    v_link_id := v_link.id;
+    if v_link.order_id is not null then
+      select id, order_number into v_existing from shop_orders
+       where id = v_link.order_id and status <> 'cancelled' and payment_status in ('pending', 'failed');
+      if found then
+        return jsonb_build_object('id', v_existing.id, 'order_number', v_existing.order_number, 'duplicate', true);
+      end if;
+    end if;
+  end if;
+
+  -- Custom prints: the stored, server-priced print must still be in this shopper's cart at the same price.
+  for v_item in select value from jsonb_array_elements(p_items) where nullif(value->>'custom_print_id', '') is not null order by value->>'custom_print_id' loop
+    select * into v_print from shop_custom_prints where id = (v_item->>'custom_print_id')::uuid for update;
+    if not found or v_print.owner_key is distinct from p_order->>'owner_key'
+       or abs(v_print.unit_price - (v_item->>'unit_price')::numeric) > 0.005
+       or v_print.quantity <> (v_item->>'quantity')::integer then
+      raise exception 'SHOP_CUSTOM_CHANGED';
+    end if;
+    if v_print.status = 'reserved' then
+      -- Still reserved by an earlier unpaid attempt: allowed only if that order wasn't paid.
+      if exists (select 1 from shop_orders o where o.id = v_print.order_id and o.payment_status not in ('pending', 'failed') and o.status <> 'cancelled') then
+        raise exception 'SHOP_CUSTOM_CHANGED';
+      end if;
+    elsif v_print.status <> 'in_cart' then
+      raise exception 'SHOP_CUSTOM_CHANGED';
+    end if;
+  end loop;
+
   -- Lock variants in a stable order to avoid deadlocks between concurrent checkouts.
-  for v_item in select value from jsonb_array_elements(p_items) order by value->>'variant_id' loop
+  for v_item in select value from jsonb_array_elements(p_items) where nullif(value->>'variant_id', '') is not null order by value->>'variant_id' loop
     v_qty := (v_item->>'quantity')::integer;
     select v.id, v.stock, v.track_inventory, v.is_active, p.status, p.name
       into v_variant
@@ -636,7 +681,7 @@ begin
     status, payment_status, payment_method, shipping_address, billing_address, gstin, business_name,
     shipping_method, shipping_method_label, estimated_delivery_from, estimated_delivery_to,
     subtotal, discount_total, shipping_total, cod_fee, tax_total, grand_total, prices_include_tax, tax_breakdown,
-    coupon_id, coupon_code, notes, ip_hash, advance_amount
+    coupon_id, coupon_code, notes, ip_hash, advance_amount, pay_link_id
   ) values (
     p_order->>'order_number', p_order->>'idempotency_key', p_order->>'access_key', p_order->>'owner_key', v_customer,
     p_order->>'email', p_order->>'phone', p_order->>'customer_name',
@@ -648,22 +693,31 @@ begin
     (p_order->>'cod_fee')::numeric, (p_order->>'tax_total')::numeric, (p_order->>'grand_total')::numeric,
     coalesce((p_order->>'prices_include_tax')::boolean, true), coalesce(p_order->'tax_breakdown', '{}'::jsonb),
     nullif(p_order->>'coupon_id', '')::uuid, nullif(p_order->>'coupon_code', ''), nullif(p_order->>'notes', ''), p_order->>'ip_hash',
-    coalesce((p_order->>'advance_amount')::numeric, 0)
+    coalesce((p_order->>'advance_amount')::numeric, 0), nullif(p_order->>'pay_link_id', '')::uuid
   ) returning id into v_order_id;
+
+  if v_link_id is not null then
+    update shop_pay_links set order_id = v_order_id, updated_at = now() where id = v_link_id;
+  end if;
 
   for v_item in select value from jsonb_array_elements(p_items) loop
     v_qty := (v_item->>'quantity')::integer;
     insert into shop_order_items (
       order_id, product_id, variant_id, product_name, variant_title, sku, image_url, hsn_code, quantity,
-      unit_price, customization, line_subtotal, discount, tax_rate, tax_amount, line_total
+      unit_price, customization, line_subtotal, discount, tax_rate, tax_amount, line_total, custom_print_id
     ) values (
-      v_order_id, (v_item->>'product_id')::uuid, (v_item->>'variant_id')::uuid, v_item->>'product_name', v_item->>'variant_title',
+      v_order_id, nullif(v_item->>'product_id', '')::uuid, nullif(v_item->>'variant_id', '')::uuid, v_item->>'product_name', v_item->>'variant_title',
       v_item->>'sku', v_item->>'image_url', v_item->>'hsn_code', v_qty, (v_item->>'unit_price')::numeric,
       coalesce(v_item->'customization', '{}'::jsonb), (v_item->>'line_subtotal')::numeric, (v_item->>'discount')::numeric,
-      (v_item->>'tax_rate')::numeric, (v_item->>'tax_amount')::numeric, (v_item->>'line_total')::numeric
+      (v_item->>'tax_rate')::numeric, (v_item->>'tax_amount')::numeric, (v_item->>'line_total')::numeric,
+      nullif(v_item->>'custom_print_id', '')::uuid
     );
+    if nullif(v_item->>'custom_print_id', '') is not null then
+      update shop_custom_prints set status = 'reserved', order_id = v_order_id, updated_at = now()
+       where id = (v_item->>'custom_print_id')::uuid;
+    end if;
     update shop_variants set stock = stock - v_qty
-     where id = (v_item->>'variant_id')::uuid and track_inventory
+     where id = nullif(v_item->>'variant_id', '')::uuid and track_inventory
      returning stock into v_stock;
     if found then
       insert into shop_inventory_movements (variant_id, delta, stock_after, reason, order_id, note)
@@ -746,6 +800,14 @@ begin
 
   -- Payment arrived after the unpaid order had expired: keep the money, flag for review.
   v_late := v_order.stock_released or v_order.status = 'cancelled';
+
+  -- Phase 2: a paid order uses up its custom prints and its pay link (links work only once).
+  update shop_custom_prints set status = 'ordered', order_id = p_order_id, updated_at = now()
+   where id in (select custom_print_id from shop_order_items where order_id = p_order_id and custom_print_id is not null);
+  if v_order.pay_link_id is not null then
+    update shop_pay_links set status = 'used', order_id = p_order_id, used_at = now(), updated_at = now()
+     where id = v_order.pay_link_id;
+  end if;
 
   -- Partial COD: the online payment is only the advance. The balance stays due in cash
   -- ('cod_pending') and the order becomes fully paid when it is delivered.
@@ -1176,6 +1238,112 @@ as $$
    order by together desc, oi2.product_id
    limit least(greatest(coalesce(p_limit, 8), 1), 24);
 $$;
+
+-- ── v4: custom 3D printing, pay links and bulk pricing (Phase 2) — safe to re-run ──
+
+-- Bulk / B2B quantity tiers: [{ "minQty": 10, "percent": 5 }, …]. A variant's tiers override its product's.
+alter table public.shop_products add column if not exists bulk_tiers jsonb not null default '[]'::jsonb;
+alter table public.shop_variants add column if not exists bulk_tiers jsonb;
+-- Show "Request bulk quote" from this quantity (null = store default).
+alter table public.shop_products add column if not exists bulk_quote_min_qty integer;
+do $$ begin
+  alter table public.shop_products drop constraint if exists shop_products_bulk_tiers_check;
+  alter table public.shop_products add constraint shop_products_bulk_tiers_check check (jsonb_typeof(bulk_tiers) = 'array');
+  alter table public.shop_variants drop constraint if exists shop_variants_bulk_tiers_check;
+  alter table public.shop_variants add constraint shop_variants_bulk_tiers_check check (bulk_tiers is null or jsonb_typeof(bulk_tiers) = 'array');
+  alter table public.shop_products drop constraint if exists shop_products_bulk_quote_check;
+  alter table public.shop_products add constraint shop_products_bulk_quote_check check (bulk_quote_min_qty is null or bulk_quote_min_qty between 2 and 100000);
+end $$;
+
+-- Upload-to-buy custom prints. The file lives in the private quote bucket; the price is
+-- computed on the server from the measured model and the pricing config.
+create table if not exists public.shop_custom_prints (
+  id             uuid primary key default gen_random_uuid(),
+  owner_key      text not null,
+  storage_path   text not null,
+  file_name      text not null,
+  file_ext       text not null check (file_ext in ('stl', 'obj', '3mf')),
+  file_size      bigint not null check (file_size > 0),
+  analysis       jsonb not null,
+  -- Options and price are set when the customer adds the print to the cart ('measured' → 'in_cart').
+  technology     text check (technology in ('fdm', 'sla')),
+  material_slug  text,
+  material_name  text,
+  colour         text,
+  quality        text check (quality in ('draft', 'standard', 'fine')),
+  quantity       integer check (quantity between 1 and 999),
+  unit_price     numeric(12, 2) check (unit_price > 0),
+  gst_rate       numeric(5, 2) not null default 18,
+  status         text not null default 'measured' check (status in ('measured', 'in_cart', 'reserved', 'ordered', 'removed')),
+  order_id       uuid references public.shop_orders (id) on delete set null,
+  created_at     timestamptz not null default now(),
+  updated_at     timestamptz not null default now(),
+  expires_at     timestamptz not null default now() + interval '30 days'
+);
+create index if not exists shop_custom_prints_owner_idx on public.shop_custom_prints (owner_key, status);
+create index if not exists shop_custom_prints_order_idx on public.shop_custom_prints (order_id);
+create index if not exists shop_custom_prints_cleanup_idx on public.shop_custom_prints (status, expires_at);
+do $$ begin
+  alter table public.shop_custom_prints drop constraint if exists shop_custom_prints_priced_check;
+  alter table public.shop_custom_prints add constraint shop_custom_prints_priced_check
+    check (status in ('measured', 'removed') or (unit_price is not null and quantity is not null and material_slug is not null and colour is not null and quality is not null and technology is not null));
+end $$;
+
+-- Quote-to-order pay links: fixed items and price, a validity date, one paid order.
+-- Only the SHA-256 of the secret in /pay/<secret> is stored.
+create table if not exists public.shop_pay_links (
+  id               uuid primary key default gen_random_uuid(),
+  token_hash       text not null unique,
+  reference        text not null unique,
+  enquiry_id       uuid references public.enquiries (id) on delete set null,
+  customer_name    text not null,
+  email            text not null,
+  phone            text not null,
+  items            jsonb not null check (jsonb_typeof(items) = 'array'),
+  shipping_amount  numeric(12, 2) not null default 0 check (shipping_amount >= 0),
+  total            numeric(12, 2) not null check (total > 0),
+  note             text,
+  valid_until      timestamptz not null,
+  status           text not null default 'active' check (status in ('active', 'used', 'cancelled')),
+  order_id         uuid references public.shop_orders (id) on delete set null,
+  created_by       uuid references public.shop_admins (id) on delete set null,
+  used_at          timestamptz,
+  created_at       timestamptz not null default now(),
+  updated_at       timestamptz not null default now()
+);
+create index if not exists shop_pay_links_created_idx on public.shop_pay_links (created_at desc);
+
+alter table public.shop_order_items add column if not exists custom_print_id uuid references public.shop_custom_prints (id) on delete set null;
+alter table public.shop_orders add column if not exists pay_link_id uuid references public.shop_pay_links (id) on delete set null;
+create index if not exists shop_orders_pay_link_idx on public.shop_orders (pay_link_id) where pay_link_id is not null;
+
+do $$
+declare t text;
+begin
+  foreach t in array array['shop_custom_prints', 'shop_pay_links'] loop
+    execute format('alter table public.%I enable row level security', t);
+  end loop;
+end $$;
+
+-- Clean up custom prints nobody bought: returns the storage paths so the server can delete the files.
+create or replace function public.shop_expire_custom_prints(p_limit integer default 200)
+returns table (id uuid, storage_path text)
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  return query
+  with gone as (
+    select c.id from shop_custom_prints c
+     where c.expires_at < now() and c.status in ('measured', 'in_cart', 'removed')
+     order by c.expires_at
+     limit least(greatest(coalesce(p_limit, 200), 1), 1000)
+     for update skip locked
+  )
+  delete from shop_custom_prints c using gone where c.id = gone.id
+  returning c.id, c.storage_path;
+end $$;
 
 -- ── Lock down shop functions (keep this block LAST) ─────────────────────────
 -- Every shop_* function is server-only: the Next.js server calls them with the

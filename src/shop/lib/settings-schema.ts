@@ -124,6 +124,15 @@ export const storefrontSettingsSchema = z.object({
   giftFinderEnabled: z.boolean().default(false),
   giftRecipients: z.array(z.string().trim().min(1).max(30)).max(20).default(["Him", "Her", "Kids", "Parents", "Friends", "Couples", "Colleagues", "Pet lovers"]),
   giftOccasions: z.array(z.string().trim().min(1).max(30)).max(20).default(["Birthday", "Anniversary", "Diwali", "Rakhi", "Wedding", "Housewarming", "Christmas", "Thank you"]),
+  /** Bulk / B2B quantity tiers set on products and variants. Changes prices, so off by default. */
+  bulkTiersEnabled: z.boolean().default(false),
+  /** Show "Request bulk quote" from this quantity (products can override). 0 = never. */
+  bulkQuoteMinQty: z.number().int().min(0).max(100000).default(100),
+  /** Upload-to-buy custom printing (/custom-print). Prepaid only; prices come from the pricing config. */
+  customPrintEnabled: z.boolean().default(false),
+  customPrintColours: z.array(z.string().trim().min(1).max(30)).min(1).max(30).default(["Black", "White", "Grey", "Red", "Blue", "Orange"]),
+  /** Quote-to-order pay links (/pay/<secret>) created from Admin → Pay links. */
+  payLinksEnabled: z.boolean().default(false),
 });
 
 export const settingsSchemas = {

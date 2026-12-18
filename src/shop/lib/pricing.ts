@@ -16,7 +16,15 @@ export type PricingLine = {
   unitPrice: number; // incl. customisation surcharge
   quantity: number;
   gstRate: number;
+  /** Bulk / B2B quantity tiers (e.g. 10+ = 5% off). Quantities are pooled per `bulkKey`. */
+  bulkTiers?: BulkTier[];
+  /** Lines sharing a key count together towards a tier (the variant, or the product when tiers are set on the product). */
+  bulkKey?: string;
+  /** Lines that coupons never discount (custom prints, pay-link items). */
+  noCoupon?: boolean;
 };
+
+export type BulkTier = { minQty: number; percent: number };
 
 export type CouponRule = {
   id: string;
@@ -60,6 +68,8 @@ export type PricingInput = {
 
 export type PricedLine = PricingLine & {
   lineSubtotal: number;
+  /** Bulk tier applied to this line (0 = none). */
+  bulkPercent: number;
   discount: number;
   taxable: number;
   taxAmount: number;
@@ -81,14 +91,53 @@ export type Totals = {
   /** Bundle discounts applied (included in discountTotal). */
   bundleDiscount: number;
   bundles: { id: string; name: string; sets: number; discount: number }[];
+  /** Bulk quantity discounts applied (included in discountTotal). */
+  bulkDiscount: number;
 };
 
 const taxOf = (amount: number, rate: number, inclusive: boolean) => (inclusive ? (amount * rate) / (100 + rate) : (amount * rate) / 100);
 
 export function couponEligible(line: PricingLine, c: CouponRule) {
+  if (line.noCoupon) return false;
   if (c.appliesTo === "products") return c.productIds.includes(line.productId);
   if (c.appliesTo === "categories") return line.categoryIds.some((id) => c.categoryIds.includes(id));
   return true;
+}
+
+/** Clean, sorted tiers: positive whole quantities ≥ 2, 0 < percent ≤ 90, one tier per quantity. */
+export function normaliseTiers(tiers: BulkTier[] | null | undefined): BulkTier[] {
+  const byQty = new Map<number, number>();
+  for (const t of tiers ?? []) {
+    const q = Math.floor(Number(t?.minQty));
+    const p = round2(Number(t?.percent));
+    if (!Number.isFinite(q) || !Number.isFinite(p) || q < 2 || p <= 0 || p > 90) continue;
+    byQty.set(q, p);
+  }
+  return [...byQty].sort((a, b) => a[0] - b[0]).map(([minQty, percent]) => ({ minQty, percent }));
+}
+
+/** The best tier for a quantity (the highest minQty reached), or null. */
+export function bulkTierFor(tiers: BulkTier[] | null | undefined, quantity: number): BulkTier | null {
+  let best: BulkTier | null = null;
+  for (const t of normaliseTiers(tiers)) if (quantity >= t.minQty && (!best || t.percent >= best.percent)) best = t;
+  return best;
+}
+
+/** Bulk discount per line key. Quantities are pooled per bulkKey (lines without tiers are skipped). */
+export function bulkAllocation(lines: { key: string; productId: string; unitPrice: number; quantity: number; bulkTiers?: BulkTier[]; bulkKey?: string }[]) {
+  const pooled = new Map<string, number>();
+  const keyOf = (l: (typeof lines)[number]) => l.bulkKey ?? l.productId;
+  for (const l of lines) if (l.bulkTiers?.length) pooled.set(keyOf(l), (pooled.get(keyOf(l)) ?? 0) + l.quantity);
+  const perLine = new Map<string, number>();
+  const percent = new Map<string, number>();
+  for (const l of lines) {
+    if (!l.bulkTiers?.length) continue;
+    const tier = bulkTierFor(l.bulkTiers, pooled.get(keyOf(l)) ?? 0);
+    if (!tier) continue;
+    perLine.set(l.key, round2((l.unitPrice * l.quantity * tier.percent) / 100));
+    percent.set(l.key, tier.percent);
+  }
+  return { perLine, percent, total: round2([...perLine.values()].reduce((s, x) => s + x, 0)) };
 }
 
 /**
@@ -167,19 +216,27 @@ function couponAllocation(lines: PricedLine[], c: CouponRule, already: Map<strin
 export function computeTotals(input: PricingInput): Totals {
   const lines: PricedLine[] = input.lines.map((l) => {
     const lineSubtotal = round2(l.unitPrice * l.quantity);
-    return { ...l, lineSubtotal, discount: 0, taxable: 0, taxAmount: 0, lineTotal: lineSubtotal };
+    return { ...l, lineSubtotal, bulkPercent: 0, discount: 0, taxable: 0, taxAmount: 0, lineTotal: lineSubtotal };
   });
   const subtotal = round2(lines.reduce((s, l) => s + l.lineSubtotal, 0));
 
-  // ── Bundles, then coupon ──────────────────────────────────────────────────
-  let bundle = bundleAllocation(lines, input.bundles ?? []);
+  // ── Bulk tiers, then bundles, then coupon ─────────────────────────────────
+  // Bulk tiers act like a lower unit price: bundles and coupons work on the price after them.
+  const bulk = bulkAllocation(lines);
+  for (const l of lines) l.bulkPercent = bulk.percent.get(l.key) ?? 0;
+  let bundle = bundleAllocation(
+    lines.map((l) => ({ ...l, unitPrice: round2(l.unitPrice * (1 - l.bulkPercent / 100)) })),
+    input.bundles ?? [],
+  );
   const stack = !!input.bundlesStackWithCoupons;
   let couponResult: Totals["coupon"] = null;
   let couponFreeShipping = false;
   let couponLines = new Map<string, number>();
   const c = input.coupon;
   if (c) {
-    const r = couponAllocation(lines, c, stack ? bundle.perLine : new Map());
+    const already = new Map(bulk.perLine);
+    if (stack) for (const [k, v] of bundle.perLine) already.set(k, round2((already.get(k) ?? 0) + v));
+    const r = couponAllocation(lines, c, already);
     couponResult = r.result;
     if (r.result.applied) {
       if (!stack && bundle.total > 0 && r.discount > 0) {
@@ -195,7 +252,7 @@ export function computeTotals(input: PricingInput): Totals {
       couponFreeShipping = r.freeShipping;
     }
   }
-  for (const l of lines) l.discount = round2(Math.min(l.lineSubtotal, (bundle.perLine.get(l.key) ?? 0) + (couponLines.get(l.key) ?? 0)));
+  for (const l of lines) l.discount = round2(Math.min(l.lineSubtotal, (bulk.perLine.get(l.key) ?? 0) + (bundle.perLine.get(l.key) ?? 0) + (couponLines.get(l.key) ?? 0)));
   const discountTotal = round2(lines.reduce((s, l) => s + l.discount, 0));
   const afterDiscount = round2(subtotal - discountTotal);
 
@@ -265,5 +322,6 @@ export function computeTotals(input: PricingInput): Totals {
     coupon: couponResult,
     bundleDiscount: bundle.total,
     bundles: bundle.applied,
+    bulkDiscount: bulk.total,
   };
 }

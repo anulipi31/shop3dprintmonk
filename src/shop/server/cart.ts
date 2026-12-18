@@ -2,7 +2,9 @@ import "server-only";
 import { cookies } from "next/headers";
 import { resolveCustomization, parseCustomizationOptions } from "@/shop/lib/customization";
 import { round2 } from "@/shop/lib/money";
-import { computeTotals, type CouponRule, type Totals } from "@/shop/lib/pricing";
+import { customPrintLabels } from "@/shop/lib/custom-print";
+import { effectiveTiers } from "@/shop/lib/bulk";
+import { computeTotals, type BulkTier, type CouponRule, type Totals } from "@/shop/lib/pricing";
 import { stateCode } from "@/shop/lib/india";
 import type { PaymentMethod } from "@/shop/lib/payment";
 import type { CartLineView, CustomizationInput } from "@/shop/lib/types";
@@ -50,12 +52,17 @@ async function cartId(ownerKey: string, create: boolean): Promise<string | null>
   return must(ins, "create cart").id;
 }
 
+/** Make sure the shopper has a cart row (custom prints need one to show up). */
+export async function ensureCart(ownerKey: string) {
+  return (await cartId(ownerKey, true))!;
+}
+
 type ItemRow = {
   id: string; quantity: number; customization: CustomizationInput; saved_for_later: boolean; created_at: string;
   variant: {
-    id: string; sku: string; title: string; price: number; sale_price: number | null; stock: number; track_inventory: boolean; is_active: boolean;
+    id: string; sku: string; title: string; price: number; sale_price: number | null; stock: number; track_inventory: boolean; is_active: boolean; bulk_tiers: BulkTier[] | null;
     product: {
-      id: string; slug: string; name: string; status: string; publish_at: string | null; gst_rate: number; customization: unknown;
+      id: string; slug: string; name: string; status: string; publish_at: string | null; gst_rate: number; customization: unknown; bulk_tiers: BulkTier[] | null;
       category_id: string | null; lead_time_days: number; hsn_code: string | null;
       category: { parent_id: string | null } | null;
       images: { url: string; sort_order: number }[];
@@ -64,11 +71,24 @@ type ItemRow = {
 };
 
 const ITEM_SELECT = `id, quantity, customization, saved_for_later, created_at,
-  variant:shop_variants (id, sku, title, price, sale_price, stock, track_inventory, is_active,
-    product:shop_products (id, slug, name, status, publish_at, gst_rate, customization, category_id, lead_time_days, hsn_code,
+  variant:shop_variants (id, sku, title, price, sale_price, stock, track_inventory, is_active, bulk_tiers,
+    product:shop_products (id, slug, name, status, publish_at, gst_rate, customization, category_id, lead_time_days, hsn_code, bulk_tiers,
       category:shop_categories (parent_id), images:shop_product_images (url, sort_order)))`;
 
-export type CartLineInternal = CartLineView & { gstRate: number; categoryIds: string[]; leadTimeDays: number; hsnCode: string | null; savedForLater: boolean };
+export type CartLineInternal = CartLineView & {
+  gstRate: number; categoryIds: string[]; leadTimeDays: number; hsnCode: string | null; savedForLater: boolean;
+  /** Personalised items and custom prints can't be paid in cash. */
+  prepaidOnly: boolean;
+  /** Bulk tiers (variant tiers override the product's) and the key quantities are pooled by. */
+  bulkTiers: BulkTier[]; bulkKey: string;
+  customPrintId: string | null;
+};
+
+
+type CustomPrintRow = {
+  id: string; file_name: string; material_name: string | null; colour: string | null; quality: string | null; technology: string | null;
+  quantity: number | null; unit_price: number | null; gst_rate: number; status: string; created_at: string;
+};
 
 export type CartView = {
   ownerKey: string | null;
@@ -80,19 +100,25 @@ export type CartView = {
   totals: Totals;
   hasIssues: boolean;
   shippingMethodId: string;
-  /** The cart has personalised items (prepaid only) but online payments are unavailable. */
+  /** The cart has personalised items or custom prints (prepaid only) but online payments are unavailable. */
   personalisedBlocked: boolean;
 };
+
+/** Lead time for custom prints (days before dispatch, on top of the store's processing days). */
+export const CUSTOM_PRINT_LEAD_DAYS = 3;
 
 export async function loadCartLines(ownerKey: string) {
   const id = await cartId(ownerKey, false);
   if (!id) return { id: null, couponCode: null, lines: [] as CartLineInternal[] };
-  const [{ data: cart }, items] = await Promise.all([
+  const [{ data: cart }, items, prints] = await Promise.all([
     db().from("shop_carts").select("coupon_code").eq("id", id).single(),
     db().from("shop_cart_items").select(ITEM_SELECT).eq("cart_id", id).order("created_at"),
+    db().from("shop_custom_prints").select("id, file_name, material_name, colour, quality, technology, quantity, unit_price, gst_rate, status, created_at")
+      .eq("owner_key", ownerKey).in("status", ["in_cart", "reserved"]).order("created_at"),
   ]);
   const settings = await getSettings();
   const rows = (must(items, "cart items") ?? []) as unknown as ItemRow[];
+  const bulkOn = settings.storefront.bulkTiersEnabled;
   const lines: CartLineInternal[] = rows.map((r) => {
     const v = r.variant;
     const p = v?.product;
@@ -106,6 +132,7 @@ export async function loadCartLines(ownerKey: string) {
     else if (v.track_inventory && v.stock <= 0) issue = "Out of stock.";
     else if (v.track_inventory && r.quantity > v.stock) issue = `Only ${v.stock} left — please reduce the quantity.`;
     const unitPrice = round2(base + surcharge);
+    const bulk = bulkOn && v && p ? effectiveTiers(v.bulk_tiers, p.bulk_tiers) : { tiers: [], fromVariant: false };
     return {
       id: r.id,
       variantId: v?.id ?? "",
@@ -129,8 +156,29 @@ export async function loadCartLines(ownerKey: string) {
       leadTimeDays: p?.lead_time_days ?? 0,
       hsnCode: p?.hsn_code ?? null,
       savedForLater: r.saved_for_later,
+      prepaidOnly: Object.keys(r.customization ?? {}).length > 0,
+      bulkTiers: bulk.tiers,
+      // Product-level tiers pool every variant of the product; variant tiers count that variant only.
+      bulkKey: bulk.fromVariant ? `v:${v?.id}` : `p:${p?.id}`,
+      customPrintId: null,
+      kind: "product" as const,
     };
   });
+  // Uploaded custom prints (only when the feature is on; otherwise they wait in the database).
+  if (settings.storefront.customPrintEnabled) {
+    for (const c of (prints.data ?? []) as CustomPrintRow[]) {
+      const unitPrice = round2(Number(c.unit_price ?? 0));
+      const qty = c.quantity ?? 1;
+      lines.push({
+        id: c.id, variantId: "", productId: "", slug: "", name: "Custom 3D print", variantTitle: "", sku: "CUSTOM-PRINT", imageUrl: null,
+        unitPrice, basePrice: unitPrice, compareAt: null, quantity: qty, maxQuantity: qty, customization: {},
+        customizationLabels: customPrintLabels({ file_name: c.file_name, material_name: c.material_name ?? "", colour: c.colour ?? "", quality: c.quality ?? "", technology: c.technology ?? "fdm" }),
+        lineTotal: round2(unitPrice * qty), issue: unitPrice > 0 ? null : "This print needs a new price — please remove it and upload it again.",
+        gstRate: Number(c.gst_rate), categoryIds: [], leadTimeDays: CUSTOM_PRINT_LEAD_DAYS, hsnCode: null, savedForLater: false,
+        prepaidOnly: true, bulkTiers: [], bulkKey: `c:${c.id}`, customPrintId: c.id, kind: "custom_print",
+      });
+    }
+  }
   return { id, couponCode: cart?.coupon_code ?? null, lines };
 }
 
@@ -156,9 +204,12 @@ export async function getCartView(opts: { ownerKey?: string | null; shippingMeth
     else couponError = r.error;
   }
   const method = findMethod(settings, opts.shippingMethod);
-  const bundles = settings.storefront.bundlesEnabled ? await bundlesForVariants(priced.map((l) => l.variantId)).catch((e) => (console.error("[shop] bundles load failed:", e), [])) : [];
+  const bundles = settings.storefront.bundlesEnabled ? await bundlesForVariants(priced.map((l) => l.variantId).filter(Boolean)).catch((e) => (console.error("[shop] bundles load failed:", e), [])) : [];
   const totals = computeTotals({
-    lines: priced.map((l) => ({ key: l.id, productId: l.productId, variantId: l.variantId, categoryIds: l.categoryIds, unitPrice: l.unitPrice, quantity: l.quantity, gstRate: l.gstRate })),
+    lines: priced.map((l) => ({
+      key: l.id, productId: l.productId, variantId: l.variantId || undefined, categoryIds: l.categoryIds, unitPrice: l.unitPrice, quantity: l.quantity, gstRate: l.gstRate,
+      bulkTiers: l.bulkTiers, bulkKey: l.bulkKey, noCoupon: !!l.customPrintId,
+    })),
     coupon,
     bundles,
     bundlesStackWithCoupons: settings.storefront.bundlesStackWithCoupons,
@@ -170,6 +221,8 @@ export async function getCartView(opts: { ownerKey?: string | null; shippingMeth
     storeStateCode: stateCode(settings.store.state),
     destinationStateCode: opts.state ? stateCode(opts.state) : null,
   });
+  const bulkByLine = new Map(totals.lines.map((l) => [l.key, l.bulkPercent]));
+  for (const l of active) l.bulkPercent = bulkByLine.get(l.id) ?? 0;
   // A code that lost to a bigger bundle saving isn't an error (checkout continues without it).
   if (totals.coupon && !totals.coupon.applied && !totals.coupon.superseded) couponError = totals.coupon.message;
   return {
@@ -182,7 +235,7 @@ export async function getCartView(opts: { ownerKey?: string | null; shippingMeth
     totals,
     hasIssues: active.some((l) => !!l.issue),
     shippingMethodId: method.id,
-    personalisedBlocked: active.some((l) => Object.keys(l.customization).length > 0) && !onlinePaymentsAvailable(settings),
+    personalisedBlocked: active.some((l) => l.prepaidOnly) && !onlinePaymentsAvailable(settings),
   };
 }
 
@@ -233,7 +286,22 @@ async function ownedItem(itemId: string) {
   return data;
 }
 
+/** A custom print in this shopper's cart (its line id is the print's id), or null. */
+async function ownedCustomPrint(itemId: string) {
+  const ownerKey = await getOwnerKey(false);
+  if (!ownerKey) return null;
+  const { data } = await db().from("shop_custom_prints").select("id, quantity").eq("id", itemId).eq("owner_key", ownerKey).in("status", ["in_cart", "reserved"]).maybeSingle();
+  return data;
+}
+
 export async function updateCartItem(itemId: string, quantity: number) {
+  const print = await ownedCustomPrint(itemId);
+  if (print) {
+    // The price was computed for this quantity: remove only (upload again for a different quantity).
+    if (quantity > 0 && quantity !== print.quantity) throw new ShopError("To change the quantity of a custom print, remove it and price it again.", 422, "custom_print");
+    if (quantity <= 0) must(await db().from("shop_custom_prints").update({ status: "removed", updated_at: new Date().toISOString() }).eq("id", print.id), "remove print");
+    return;
+  }
   const item = await ownedItem(itemId);
   if (quantity <= 0) {
     await db().from("shop_cart_items").delete().eq("id", item.id);
@@ -246,6 +314,7 @@ export async function updateCartItem(itemId: string, quantity: number) {
 }
 
 export async function setSavedForLater(itemId: string, saved: boolean) {
+  if (await ownedCustomPrint(itemId)) throw new ShopError("Custom prints can't be saved for later.", 422, "custom_print");
   const item = await ownedItem(itemId);
   must(await db().from("shop_cart_items").update({ saved_for_later: saved }).eq("id", item.id), "save for later");
 }
@@ -287,6 +356,8 @@ export async function mergeGuestIntoCustomer(customerId: string) {
     if (guest.couponCode) await db().from("shop_carts").update({ coupon_code: guest.couponCode }).eq("id", toId).is("coupon_code", null);
     await db().from("shop_carts").delete().eq("id", guest.id);
   }
+  // Custom prints follow the shopper into their account.
+  await db().from("shop_custom_prints").update({ owner_key: target }).eq("owner_key", guestKey).in("status", ["measured", "in_cart", "reserved"]);
   const { data: wish } = await db().from("shop_wishlist_items").select("product_id").eq("owner_key", guestKey);
   if (wish?.length) {
     await db().from("shop_wishlist_items").upsert(wish.map((w) => ({ owner_key: target, product_id: w.product_id })), { onConflict: "owner_key,product_id", ignoreDuplicates: true });
@@ -302,6 +373,11 @@ export async function cartCount(): Promise<number> {
   if (!ownerKey) return 0;
   const id = await cartId(ownerKey, false);
   if (!id) return 0;
-  const { data } = await db().from("shop_cart_items").select("quantity").eq("cart_id", id).eq("saved_for_later", false);
-  return (data ?? []).reduce((s, r) => s + r.quantity, 0);
+  const [{ data }, { data: prints }] = await Promise.all([
+    db().from("shop_cart_items").select("quantity").eq("cart_id", id).eq("saved_for_later", false),
+    (await getSettings()).storefront.customPrintEnabled
+      ? db().from("shop_custom_prints").select("quantity").eq("owner_key", ownerKey).in("status", ["in_cart", "reserved"])
+      : Promise.resolve({ data: [] as { quantity: number | null }[] }),
+  ]);
+  return (data ?? []).reduce((s, r) => s + r.quantity, 0) + (prints ?? []).reduce((s, r) => s + (r.quantity ?? 0), 0);
 }

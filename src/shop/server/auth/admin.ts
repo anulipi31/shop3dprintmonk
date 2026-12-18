@@ -26,12 +26,14 @@ export type AdminRole = (typeof ROLES)[number];
 
 export const PERMISSIONS = [
   "dashboard", "products", "orders", "refunds", "customers", "inventory", "discounts", "content", "reviews", "settings", "team",
+  /** Quote pay links: set a price and send a payable link (Phase 2). */
+  "quotes",
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
 const ROLE_PERMISSIONS: Record<AdminRole, readonly Permission[]> = {
   owner: PERMISSIONS,
-  manager: ["dashboard", "products", "orders", "refunds", "customers", "inventory", "discounts", "content", "reviews"],
+  manager: ["dashboard", "products", "orders", "refunds", "customers", "inventory", "discounts", "content", "reviews", "quotes"],
   staff: ["dashboard", "products", "orders", "inventory", "reviews"],
 };
 

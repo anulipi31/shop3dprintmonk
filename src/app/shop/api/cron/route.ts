@@ -1,4 +1,5 @@
 import { authorised } from "@/lib/http";
+import { expireCustomPrints } from "@/shop/server/custom-print";
 import { db, shopConfigured } from "@/shop/server/db";
 import { shopEnv } from "@/shop/server/env";
 import { json } from "@/shop/server/http";
@@ -11,13 +12,15 @@ export const dynamic = "force-dynamic";
  * Shop housekeeping — schedule every 15 minutes (Hostinger cron / cron-job.org):
  *   curl -s <SHOP_URL>/api/cron -H "Authorization: Bearer $CRON_SECRET"
  * Releases stock held by unpaid orders (after checking Razorpay for late payments)
- * syncs Delhivery tracking for open shipments, and removes expired sessions, tokens and abandoned guest carts.
+ * syncs Delhivery tracking for open shipments, and removes expired sessions, tokens, abandoned guest carts
+ * and custom-print uploads nobody bought (30 days).
  */
 export async function GET(req: Request) {
   if (!authorised(req.headers.get("authorization"), shopEnv.cronSecret)) return json({ error: "Unauthorised" }, 401);
   if (!shopConfigured()) return json({ error: "Database not configured" }, 503);
   const now = new Date().toISOString();
   const orders = await expireUnpaidOrders();
+  const customPrints = await expireCustomPrints().catch((e) => (console.error("[shop] custom print cleanup failed:", e), 0));
   const tracking = await syncActiveDelhivery().catch((e) => ({ error: e instanceof Error ? e.message : "tracking sync failed" }));
   await Promise.all([
     db().from("shop_customer_sessions").delete().lt("expires_at", now),
@@ -27,5 +30,5 @@ export async function GET(req: Request) {
     db().from("shop_webhook_events").delete().lt("received_at", new Date(Date.now() - 30 * 86_400_000).toISOString()),
     db().from("shop_rate_limits").delete().lt("expires_at", now), // expired rate-limit windows
   ]);
-  return json({ ok: true, ...orders, tracking });
+  return json({ ok: true, ...orders, tracking, customPrints });
 }

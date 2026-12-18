@@ -15,7 +15,9 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     ...Object.keys(POLICY_PAGES).map((p) => ({ url: shopUrl(`/policies/${p}`), changeFrequency: "yearly" as const, priority: 0.2 })),
   ];
   if (!shopConfigured()) return out;
-  if ((await getSettings().catch(() => null))?.storefront.giftFinderEnabled) out.push({ url: shopUrl("/gift-finder"), lastModified: now, changeFrequency: "weekly", priority: 0.6 });
+  const sf = (await getSettings().catch(() => null))?.storefront;
+  if (sf?.giftFinderEnabled) out.push({ url: shopUrl("/gift-finder"), lastModified: now, changeFrequency: "weekly", priority: 0.6 });
+  if (sf?.customPrintEnabled) out.push({ url: shopUrl("/custom-print"), lastModified: now, changeFrequency: "monthly", priority: 0.7 });
   const [{ data: products }, { data: cats }, { data: cols }] = await Promise.all([
     db().from("shop_products").select("slug, updated_at, publish_at").eq("status", "active").limit(5000),
     db().from("shop_categories").select("slug").eq("is_active", true),

@@ -49,16 +49,19 @@ function partialCodAvailability(settings: Awaited<ReturnType<typeof getSettings>
   if (!settings.payments.partialCodEnabled) return { available: false, enabled: false, reason: null };
   if (!onlinePaymentsAvailable(settings)) return { available: false, enabled: true, reason: "Part payment needs online payment, which is temporarily unavailable." };
   if (service && !service.courierCod) return { available: false, enabled: true, reason: "Cash on delivery isn't available for this PIN code." };
-  if (cart.lines.some((l) => Object.keys(l.customization).length)) return { available: false, enabled: true, reason: "Personalised items must be prepaid." };
+  if (cart.lines.some((l) => l.prepaidOnly)) return { available: false, enabled: true, reason: prepaidReason(cart) };
   return { available: true, enabled: true, reason: null };
 }
+
+const prepaidReason = (cart: CartView) =>
+  cart.lines.some((l) => l.customPrintId) ? "Custom prints and personalised items must be prepaid." : "Personalised items must be prepaid.";
 
 function codAvailability(settings: Awaited<ReturnType<typeof getSettings>>, cart: CartView, service: { cod: boolean } | null) {
   if (!settings.payments.codEnabled) return { available: false, reason: "Cash on delivery is not available right now." };
   if (service && !service.cod) return { available: false, reason: "Cash on delivery isn't available for this PIN code." };
   if (settings.payments.codMaxOrderValue > 0 && cart.totals.grandTotal > settings.payments.codMaxOrderValue)
     return { available: false, reason: `Cash on delivery is available for orders up to ₹${settings.payments.codMaxOrderValue}.` };
-  if (cart.lines.some((l) => Object.keys(l.customization).length)) return { available: false, reason: "Personalised items must be prepaid." };
+  if (cart.lines.some((l) => l.prepaidOnly)) return { available: false, reason: prepaidReason(cart) };
   return { available: true, reason: null };
 }
 
@@ -68,6 +71,8 @@ const STOCK_ERRORS: Record<string, string> = {
   SHOP_COUPON_EXHAUSTED: "This coupon has just reached its usage limit.",
   SHOP_COUPON_CUSTOMER_LIMIT: "You've already used this coupon.",
   SHOP_COUPON_FIRST_ORDER: "This coupon is for first orders only.",
+  SHOP_CUSTOM_CHANGED: "A custom print in your cart changed or was already ordered. Please review your cart.",
+  SHOP_PAY_LINK_INVALID: "This payment link has expired or was already used.",
 };
 
 export type PlaceOrderResult = {
@@ -119,8 +124,9 @@ export async function placeOrder(input: CheckoutInput, ip: string): Promise<Plac
   const items = t.lines.map((pl) => {
     const l = byId.get(pl.key)!;
     return {
-      variant_id: l.variantId,
-      product_id: l.productId,
+      variant_id: l.variantId || null,
+      product_id: l.productId || null,
+      custom_print_id: l.customPrintId,
       product_name: l.name,
       variant_title: l.variantTitle || null,
       sku: l.sku,

@@ -250,3 +250,39 @@ export async function sendAdminLowStock(items: { name: string; sku: string; stoc
     text: items.map((i) => `${i.sku}: ${i.stock} left`).join("\n"),
   });
 }
+
+// ── Quote pay links (Phase 2) ─────────────────────────────────────────────
+export function sendPayLink(l: { email: string; customerName: string; reference: string; url: string; total: number; validUntil: string; items: { description: string; quantity: number }[]; note: string | null }) {
+  const until = new Date(l.validUntil).toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric", timeZone: "Asia/Kolkata" });
+  const list = l.items.map((i) => `<li>${esc(i.description)} × ${esc(i.quantity)}</li>`).join("");
+  return toCustomer(
+    l.email,
+    `Your quote ${l.reference} is ready to pay`,
+    "Your quote is ready",
+    p(`Hi ${esc(l.customerName.split(" ")[0])},`) +
+      p(`Your order is ready to confirm. Total: <strong>${esc(formatINR(l.total))}</strong> (incl. GST and shipping).`) +
+      `<ul>${list}</ul>` +
+      (l.note ? p(esc(l.note)) : "") +
+      btn(l.url, "Review and pay") +
+      small(`This link works once and is valid until ${esc(until)}. Please don't forward it.`),
+    `Your quote ${l.reference} is ready: ${formatINR(l.total)}. Pay here (valid until ${until}): ${l.url}`,
+  );
+}
+
+// ── Bulk quote requests (Phase 2) ─────────────────────────────────────────
+export async function sendBulkQuoteEmails(q: { reference: string; product: string; quantity: number; name: string; email: string; phone: string; company: string | null; city: string; notes: string | null; productUrl: string }) {
+  const team = await adminRecipients();
+  const table = rows([["Reference", q.reference], ["Product", q.product], ["Quantity", q.quantity], ["Name", q.name], ["Company", q.company], ["Email", q.email], ["Phone", q.phone], ["City", q.city], ["Notes", q.notes]]);
+  const business = team.length
+    ? await sendEmail({ to: team, subject: `Bulk quote request ${q.reference}: ${q.quantity} × ${q.product}`, html: layout("New bulk quote request", table + btn(q.productUrl, "View product")), text: `Bulk quote ${q.reference}: ${q.quantity} × ${q.product} from ${q.name} (${q.email}, ${q.phone})`, replyTo: q.email })
+    : ({ ok: false, error: "no team inbox configured" } as SendResult);
+  if (!business.ok) console.error("[shop] bulk quote team email failed:", business.error);
+  const customer = await toCustomer(
+    q.email,
+    `We received your bulk request ${q.reference}`,
+    "Thanks — we're on it",
+    p(`Hi ${esc(q.name.split(" ")[0])},`) + p(`We received your request for <strong>${esc(q.quantity)} × ${esc(q.product)}</strong>. Our team will reply with a quotation, usually within one working day.`) + small(`Reference: ${esc(q.reference)}`),
+    `We received your bulk request ${q.reference} for ${q.quantity} × ${q.product}. We'll reply with a quotation soon.`,
+  );
+  return { business, customer };
+}

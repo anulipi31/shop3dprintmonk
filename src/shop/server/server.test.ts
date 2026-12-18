@@ -74,4 +74,9 @@ describe("admin roles", () => {
     expect(can("staff", "refunds")).toBe(false);
     expect(can("staff", "orders")).toBe(true);
   });
+  it("lets only owners and managers create quote pay links", () => {
+    expect(can("owner", "quotes")).toBe(true);
+    expect(can("manager", "quotes")).toBe(true);
+    expect(can("staff", "quotes")).toBe(false);
+  });
 });

@@ -33,15 +33,16 @@ export function CartPage() {
 
   const Line = ({ l, saved = false }: { l: PublicCart["lines"][number]; saved?: boolean }) => (
     <li className={`flex gap-4 py-5 ${busy === l.id ? "opacity-60" : ""}`}>
-      <Link href={shopHref(`/products/${l.slug}`)} className="relative h-24 w-24 shrink-0 overflow-hidden rounded-xl border border-line sm:h-28 sm:w-28">
+      <Link href={lineHref(l)} className="relative h-24 w-24 shrink-0 overflow-hidden rounded-xl border border-line sm:h-28 sm:w-28">
         {l.imageUrl ? <Image src={l.imageUrl} alt="" fill sizes="112px" className="object-cover" /> : <ProductPlaceholder name={l.name} className="h-full w-full" />}
       </Link>
       <div className="min-w-0 flex-1">
         <div className="flex justify-between gap-3">
           <div className="min-w-0">
-            <Link href={shopHref(`/products/${l.slug}`)} className="font-semibold hover:text-accent-ink">{l.name}</Link>
+            <Link href={lineHref(l)} className="font-semibold hover:text-accent-ink">{l.name}</Link>
             {l.variantTitle && <p className="text-sm text-muted">{l.variantTitle}</p>}
             {l.customizationLabels.map((c) => <p key={c.label} className="text-sm text-muted">{c.label}: <span className="text-text">{c.value}</span></p>)}
+            {l.bulkPercent > 0 && <p className="text-sm font-medium text-success">Bulk price: {l.bulkPercent}% off</p>}
           </div>
           <div className="text-right">
             <p className="font-bold">{formatINR(l.lineTotal)}</p>
@@ -50,10 +51,14 @@ export function CartPage() {
         </div>
         {l.issue && <p className="mt-2 text-sm font-medium text-danger">{l.issue}</p>}
         <div className="mt-3 flex flex-wrap items-center gap-3">
-          {!saved && <QuantityStepper size="sm" value={l.quantity} max={l.maxQuantity} disabled={busy === l.id} onChange={(q) => setQty(l.id, q)} />}
-          <button type="button" onClick={() => saveForLater(l.id, !saved)} className="inline-flex items-center gap-1.5 text-sm font-medium text-muted hover:text-text">
-            <Bookmark className="h-4 w-4" /> {saved ? "Move to cart" : "Save for later"}
-          </button>
+          {!saved && l.kind !== "custom_print" && <QuantityStepper size="sm" value={l.quantity} max={l.maxQuantity} disabled={busy === l.id} onChange={(q) => setQty(l.id, q)} />}
+          {l.kind === "custom_print" ? (
+            <span className="text-sm text-muted">Qty {l.quantity} · prepaid</span>
+          ) : (
+            <button type="button" onClick={() => saveForLater(l.id, !saved)} className="inline-flex items-center gap-1.5 text-sm font-medium text-muted hover:text-text">
+              <Bookmark className="h-4 w-4" /> {saved ? "Move to cart" : "Save for later"}
+            </button>
+          )}
           <button type="button" onClick={() => remove(l.id)} className="inline-flex items-center gap-1.5 text-sm font-medium text-muted hover:text-danger">
             <Trash2 className="h-4 w-4" /> Remove
           </button>
@@ -84,6 +89,9 @@ export function CartPage() {
     </div>
   );
 }
+
+/** Product page, or the custom print page for uploaded models. */
+export const lineHref = (l: PublicCart["lines"][number]) => shopHref(l.kind === "custom_print" ? "/custom-print" : `/products/${l.slug}`);
 
 export function CouponBox({ cart, onChange }: { cart: PublicCart; onChange?: (c: PublicCart) => void }) {
   const { setCart } = useShop();
@@ -129,7 +137,8 @@ export function SummaryRows({ cart, shippingKnown = false }: { cart: PublicCart;
     <dl className="space-y-2 text-sm">
       <div className="flex justify-between"><dt className="text-muted">Subtotal ({cart.itemCount} item{cart.itemCount === 1 ? "" : "s"})</dt><dd>{formatINR(t.subtotal)}</dd></div>
       {cart.bundles.map((b) => <div key={b.name} className="flex justify-between text-success"><dt>Bundle: {b.name}</dt><dd>−{formatINR(b.discount)}</dd></div>)}
-      {t.discountTotal - t.bundleDiscount > 0.004 && <div className="flex justify-between text-success"><dt>{cart.bundles.length ? "Coupon discount" : "Discount"}</dt><dd>−{formatINR(Math.round((t.discountTotal - t.bundleDiscount) * 100) / 100)}</dd></div>}
+      {t.bulkDiscount > 0.004 && <div className="flex justify-between text-success"><dt>Bulk discount</dt><dd>−{formatINR(t.bulkDiscount)}</dd></div>}
+      {t.discountTotal - t.bundleDiscount - t.bulkDiscount > 0.004 && <div className="flex justify-between text-success"><dt>{cart.bundles.length || t.bulkDiscount > 0 ? "Coupon discount" : "Discount"}</dt><dd>−{formatINR(Math.round((t.discountTotal - t.bundleDiscount - t.bulkDiscount) * 100) / 100)}</dd></div>}
       <div className="flex justify-between"><dt className="text-muted">Shipping</dt><dd>{t.shippingTotal === 0 ? <span className="font-semibold text-success">Free</span> : shippingKnown ? formatINR(t.shippingTotal) : `from ${formatINR(t.shippingTotal)}`}</dd></div>
       {t.codFee > 0 && <div className="flex justify-between"><dt className="text-muted">Cash on delivery fee</dt><dd>{formatINR(t.codFee)}</dd></div>}
       <div className="flex justify-between border-t border-line pt-3 text-base font-extrabold"><dt>Total</dt><dd>{formatINR(t.grandTotal)}</dd></div>
@@ -146,7 +155,7 @@ function CartSummary({ cart }: { cart: PublicCart }) {
       <CouponBox cart={cart} />
       <SummaryRows cart={cart} />
       {cart.hasIssues && <Notice tone="warning">Please fix the highlighted items before checking out.</Notice>}
-      {cart.personalisedBlocked && <Notice tone="warning">{PERSONALISED_NEEDS_ONLINE_PAYMENT} Remove the personalised items to pay cash on delivery, or save them for later.</Notice>}
+      {cart.personalisedBlocked && <Notice tone="warning">{PERSONALISED_NEEDS_ONLINE_PAYMENT} Remove the personalised items and custom prints to pay cash on delivery, or save them for later.</Notice>}
       {cart.hasIssues ? (
         <span aria-disabled="true" className="flex h-13 w-full cursor-not-allowed items-center justify-center rounded-full bg-accent/50 font-semibold text-ink-950">Proceed to checkout</span>
       ) : (

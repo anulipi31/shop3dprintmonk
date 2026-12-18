@@ -14,6 +14,8 @@ import { advanceReceived, amountReceived, cashDueOnDelivery, methodLabel } from 
 import { can, requireAdminPage } from "@/shop/server/auth/admin";
 import { shopIntegrations } from "@/shop/server/env";
 import { getOrderById } from "@/shop/server/orders";
+import { customPrintDownloadUrl } from "@/shop/server/custom-print";
+import { db } from "@/shop/server/db";
 
 export const metadata = { title: "Order" };
 
@@ -29,13 +31,24 @@ export default async function AdminOrder({ params }: { params: Promise<{ id: str
   // A payment recorded without a gateway transaction (COD collected on delivery, or confirmed by hand).
   const paidOffline = ["paid", "partially_refunded", "refunded"].includes(o.payment_status) && !o.payments.some((p) => ["captured", "paid", "authorized"].includes(p.status));
   const recorded = paidOffline ? (o.events.findLast((e) => e.payment_status === "paid") ?? { actor: null }) : null;
+  // Custom prints: the customer's model (private storage, link valid for an hour) and its measurements.
+  const printIds = o.items.map((i) => i.custom_print_id).filter(Boolean) as string[];
+  const prints = new Map<string, { url: string | null; file: string; size: string }>();
+  if (printIds.length) {
+    const { data } = await db().from("shop_custom_prints").select("id, storage_path, file_name, analysis").in("id", printIds);
+    for (const p of (data ?? []) as { id: string; storage_path: string; file_name: string; analysis: { size?: number[]; volumeMm3?: number } }[]) {
+      const size = p.analysis?.size ? `${p.analysis.size.map((n) => Math.round(n * 10) / 10).join(" × ")} mm` : "";
+      prints.set(p.id, { url: await customPrintDownloadUrl(p.storage_path, p.file_name), file: p.file_name, size });
+    }
+  }
+  const payLink = o.pay_link_id ? (await db().from("shop_pay_links").select("reference").eq("id", o.pay_link_id).maybeSingle()).data : null;
 
   return (
     <>
       <Link href={shopHref("/admin/orders")} className="mb-3 inline-flex items-center gap-1 text-sm font-semibold text-accent-ink"><ArrowLeft className="h-4 w-4" /> Orders</Link>
       <PageTitle
         title={`Order ${o.order_number}`}
-        subtitle={<>Placed {dt(o.created_at)} · {methodLabel(o.payment_method)}{o.coupon_code ? ` · Coupon ${o.coupon_code}` : ""}</>}
+        subtitle={<>Placed {dt(o.created_at)} · {methodLabel(o.payment_method)}{o.coupon_code ? ` · Coupon ${o.coupon_code}` : ""}{payLink ? ` · Pay link ${payLink.reference}` : ""}</>}
         actions={<><Badge tone={statusTone(o.status) as Tone}>{ORDER_STATUS_LABEL[o.status]}</Badge><Badge tone={statusTone(o.payment_status) as Tone}>{paymentStatusLabel(o)}</Badge></>}
       />
       <div className="grid items-start gap-6 xl:grid-cols-[1fr_400px]">
@@ -51,6 +64,12 @@ export default async function AdminOrder({ params }: { params: Promise<{ id: str
                       {i.product_id ? <Link href={shopHref(`/admin/products/${i.product_id}`)} className="font-semibold hover:text-accent-ink">{i.product_name}</Link> : <span className="font-semibold">{i.product_name}</span>}
                       {i.variant_title && <span className="block text-muted">{i.variant_title}</span>}
                       {Object.entries(i.customization ?? {}).map(([k, v]) => <span key={k} className="mt-0.5 block rounded bg-amber-50 px-1.5 text-xs text-amber-950">{k}: <strong>{String(v)}</strong></span>)}
+                      {i.custom_print_id && prints.get(i.custom_print_id) && (
+                        <span className="mt-1 block text-xs">
+                          {prints.get(i.custom_print_id)!.size && <span className="text-muted">{prints.get(i.custom_print_id)!.size} · </span>}
+                          {prints.get(i.custom_print_id)!.url ? <a href={prints.get(i.custom_print_id)!.url!} className="font-semibold text-accent-ink underline" rel="noopener">Download model</a> : <span className="text-muted">Model file missing</span>}
+                        </span>
+                      )}
                     </td>
                     <td className="py-2.5 font-mono text-xs">{i.sku}</td>
                     <td className="py-2.5 text-right">{i.quantity}</td>

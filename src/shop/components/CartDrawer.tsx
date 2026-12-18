@@ -129,7 +129,7 @@ export function CartDrawer() {
               <ul className="divide-y divide-line">
                 {lines.map((l) => (
                   <li key={l.id} className={`flex gap-3 py-4 ${busy === l.id ? "opacity-60" : ""}`}>
-                    <Link href={shopHref(`/products/${l.slug}`)} onClick={() => setDrawerOpen(false)} className="relative h-20 w-20 shrink-0 overflow-hidden rounded-xl border border-line">
+                    <Link href={shopHref(l.kind === "custom_print" ? "/custom-print" : `/products/${l.slug}`)} onClick={() => setDrawerOpen(false)} className="relative h-20 w-20 shrink-0 overflow-hidden rounded-xl border border-line">
                       {l.imageUrl ? <Image src={l.imageUrl} alt="" fill sizes="80px" className="object-cover" /> : <ProductPlaceholder name={l.name} className="h-full w-full" />}
                     </Link>
                     <div className="min-w-0 flex-1">
@@ -140,7 +140,7 @@ export function CartDrawer() {
                       ))}
                       {l.issue && <p className="mt-1 text-xs font-medium text-danger">{l.issue}</p>}
                       <div className="mt-2 flex items-center justify-between gap-2">
-                        <QuantityStepper size="sm" value={l.quantity} max={l.maxQuantity} disabled={busy === l.id} onChange={(q) => setQty(l.id, q)} />
+                        {l.kind === "custom_print" ? <span className="text-xs text-muted">Qty {l.quantity}</span> : <QuantityStepper size="sm" value={l.quantity} max={l.maxQuantity} disabled={busy === l.id} onChange={(q) => setQty(l.id, q)} />}
                         <span className="text-sm font-bold">{formatINR(l.lineTotal)}</span>
                       </div>
                     </div>

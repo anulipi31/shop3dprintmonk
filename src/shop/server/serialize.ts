@@ -18,6 +18,8 @@ export function publicCart(c: CartView) {
     customizationLabels: l.customizationLabels,
     lineTotal: l.lineTotal,
     issue: l.issue,
+    kind: l.kind ?? "product",
+    bulkPercent: l.bulkPercent ?? 0,
   });
   const t = c.totals;
   return {
@@ -36,6 +38,7 @@ export function publicCart(c: CartView) {
       subtotal: t.subtotal,
       discountTotal: t.discountTotal,
       bundleDiscount: t.bundleDiscount,
+      bulkDiscount: t.bulkDiscount,
       shippingTotal: t.shippingTotal,
       shippingFreeReason: t.shippingFreeReason,
       amountForFreeShipping: t.amountForFreeShipping,
