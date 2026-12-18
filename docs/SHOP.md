@@ -16,7 +16,7 @@ The Shop is a full ecommerce application built into this Next.js project. It is 
 | **Storefront** | Homepage driven by the admin (hero slides, promo banners, category tiles, featured, bestsellers, new arrivals, collections, newsletter). Catalogue with categories and subcategories, full-text search with live suggestions, filters (price, stock, sale, material, FDM/SLA), sorting (relevance, popularity, newest, price, rating), pagination, quick view, wishlist, related products. |
 | **Product page** | Gallery with thumbnails, optional interactive **3D model viewer** (STL/OBJ/3MF, reuses the site's viewer), variants (size, colour, material…), stock status, quantity, Add to cart / Buy now, **personalisation options** (text, choices, add-ons with surcharges), PIN-code delivery-date check, specifications (material, finish, technology, dimensions, weight, lead time, HSN), reviews with rating distribution, structured data (Product, Offer, AggregateRating, BreadcrumbList). |
 | **Cart** | Server-side cart for guests (cookie) and customers (follows them across devices; guest cart merges at sign-in), quantity updates, save for later, coupon codes, free-shipping progress, GST shown, live stock checks. |
-| **Checkout** | Contact → shipping address → billing / GSTIN → delivery method with dates → payment (Razorpay or COD) → review. Guest checkout or account, optional account creation, saved addresses, Indian mobile / PIN / GSTIN validation (incl. GSTIN checksum), CGST+SGST vs IGST by place of supply, COD rules (fee, max value, PIN serviceability, no COD for personalised items). |
+| **Checkout** | Contact → shipping address → billing / GSTIN → delivery method with dates → payment (Razorpay, COD, or partial COD: part online, rest on delivery) → review. Guest checkout or account, optional account creation, saved addresses, Indian mobile / PIN / GSTIN validation (incl. GSTIN checksum), CGST+SGST vs IGST by place of supply, COD rules (fee, max value, PIN serviceability, no COD for personalised items). |
 | **Orders** | Confirmation page & emails, secret order links for guests, status timeline, shipment tracking links, GST invoice (print / save as PDF / download), retry payment, customer cancellation (with automatic refund), buy again. |
 | **Accounts** | Register, sign in/out, email verification, forgot/reset password, profile, password change (signs out other devices), address book, order history, wishlist, account deletion request. |
 | **Admin** | Separate login with roles (owner/manager/staff), dashboard with date filters and revenue chart, products (multi-image upload & reordering, variants generator, SKUs, stock, sale prices, dimensions/weight, specs, personalisation builder, GST/HSN, SEO, scheduling, featured/bestseller/new, CSV import/export), categories, collections, banners & homepage sections, orders (search, filters, status workflow, payment confirmation, shipments & tracking, Shiprocket, invoices, refunds, cancellations, notes, CSV export), customers (profile, orders, addresses, notes, suspend, GDPR/DPDP erasure, CSV export), inventory (low/out filters, adjustments, movement history), discounts, reviews moderation, team & activity log, store settings (business/GST, tax, payments, shipping methods & rates, PIN rules, notifications, policies). |
@@ -142,6 +142,29 @@ header/footer while the Shop has its own. **All URLs of the main site are unchan
    live-mode webhook.
 4. Payment methods (UPI, cards, net banking, wallets) are enabled in the Razorpay dashboard.
    Cash on delivery and its fee/limits are in **Admin → Store settings → Payments**.
+
+#### Partial cash on delivery (part online, rest on delivery)
+
+A "half COD" option: the customer pays an advance online and the balance in cash or UPI when the
+parcel is handed over. It works on its own, so you can switch full COD off and keep this on.
+
+- **Turn it on:** Admin → Store settings → Payments → tick **Partial cash on delivery** and set
+  **advance paid online %** (10–90, default 50). To offer only this, untick **Cash on delivery**.
+- **Needs Razorpay** (keys set and online payments on): the advance is a normal Razorpay payment.
+- **When it's offered:** the courier must collect cash at that PIN, and the cart has no personalised
+  items (those stay fully prepaid). The COD maximum order value does not apply; the COD fee does.
+- **Checkout:** "Pay 50% now, rest on delivery", showing both amounts. The advance is rounded
+  up to whole rupees, so the cash part is a round figure.
+- **Flow:** advance paid → order *Payment confirmed*, payment "Advance paid · balance on delivery".
+  The admin order page shows **collect ₹X in cash on delivery**. **Mark delivered** records the balance
+  as collected, makes the order fully paid and issues the GST invoice (not before).
+- **Shiprocket:** the one-click Shiprocket booking is disabled for these orders. Book the parcel
+  in Shiprocket yourself as COD for the balance amount, then enter the AWB on the order.
+- **Refunds/cancellations:** cancelling before delivery refunds the advance through Razorpay.
+  After delivery, a refund up to the advance goes through Razorpay. Anything above it (the cash
+  part) is recorded as a manual refund for you to transfer by UPI/bank.
+- **Database:** adds `shop_orders.advance_amount` and the `cod_advance` payment method. Re-run
+  `supabase/shop-schema.sql` once (safe to re-run) before turning the option on.
 
 > **Cashfree** or another gateway can be added as a second module next to
 > `src/shop/server/payments/razorpay.ts` (create order, verify, webhook, refund) — the checkout and

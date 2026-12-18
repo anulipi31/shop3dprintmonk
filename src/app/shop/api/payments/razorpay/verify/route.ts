@@ -5,6 +5,7 @@ import { toPaise } from "@/shop/lib/money";
 import { finalizePaidOrder, getOrderById, recordPaymentFailure } from "@/shop/server/orders";
 import * as razorpay from "@/shop/server/payments/razorpay";
 import { shopHref } from "@/shop/config";
+import { onlineAmountDue } from "@/shop/lib/payment";
 
 export const dynamic = "force-dynamic";
 
@@ -44,7 +45,7 @@ export const POST = route(
     if (payment.order_id !== s.razorpay_order_id) throw new ShopError("Payment verification failed.", 400);
     if (payment.status === "authorized") payment = await razorpay.capturePayment(payment.id, payment.amount);
     if (payment.status !== "captured") throw new ShopError("Your payment is still being processed. We'll email you as soon as it's confirmed.", 202, "pending");
-    if (payment.amount !== toPaise(order.grand_total)) console.error(`[shop] amount mismatch on ${order.order_number}: paid ${payment.amount} vs ${toPaise(order.grand_total)}`);
+    if (payment.amount !== toPaise(onlineAmountDue(order))) console.error(`[shop] amount mismatch on ${order.order_number}: paid ${payment.amount} vs ${toPaise(onlineAmountDue(order))}`);
 
     await finalizePaidOrder(order.id, { providerOrderId: s.razorpay_order_id, providerPaymentId: payment.id, amountPaise: payment.amount, method: payment.method, raw: payment });
     return json({ ok: true, redirect: shopHref(`/order/${order.order_number}?key=${encodeURIComponent(order.access_key)}&placed=1`) });

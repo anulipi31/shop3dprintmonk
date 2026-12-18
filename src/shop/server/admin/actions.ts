@@ -17,7 +17,9 @@ import { addEvent, cancelOrder, getOrderById, refundOrder, updateOrderStatus, up
 import { saveSettings, getSettings } from "../settings";
 import { shiprocket } from "../shipping";
 import { syncByAwbs, syncOrderTracking } from "../shipping/tracking";
+import { formatINR } from "@/shop/lib/money";
 import { shipmentStatusWhenOrderShipped } from "@/shop/lib/order-status";
+import { cashDueOnDelivery } from "@/shop/lib/payment";
 import { adminAction, revalidateStore } from "./action";
 import { deleteOrArchiveProduct, importProductsCsv, saveProduct } from "./products";
 
@@ -226,9 +228,11 @@ export async function shiprocketShipmentAction(orderId: string) {
     if (!shopIntegrations.shiprocket) throw new ShopError("Shiprocket isn't configured (SHIPROCKET_EMAIL / SHIPROCKET_PASSWORD).", 400);
     const o = await getOrderById(uuid.parse(orderId));
     if (!o) throw new ShopError("Order not found.", 404);
+    if (o.payment_method === "cod_advance")
+      throw new ShopError(`Shiprocket can't collect only the balance of a part-paid order. Book this parcel in Shiprocket yourself as COD for ${formatINR(cashDueOnDelivery(o))}, then add the AWB under Shipment.`, 409);
     const weightKg = Math.max(0.1, o.items.reduce((s, i) => s + i.quantity * 0.25, 0));
     const r = await shiprocket.createShipment({
-      orderNumber: o.order_number, createdAt: o.created_at, paymentMethod: o.payment_method, grandTotal: o.grand_total, address: o.shipping_address, email: o.email,
+      orderNumber: o.order_number, createdAt: o.created_at, paymentMethod: o.payment_method === "cod" ? "cod" : "razorpay", grandTotal: o.grand_total, address: o.shipping_address, email: o.email,
       items: o.items.map((i) => ({ name: i.product_name, sku: i.sku, quantity: i.quantity, unitPrice: i.unit_price, hsn: i.hsn_code })), weightKg, dimsCm: { l: 20, b: 15, h: 10 },
     });
     await upsertShipment(o.id, { carrier: r.carrier, trackingNumber: r.trackingNumber, trackingUrl: r.trackingNumber ? `https://shiprocket.co/tracking/${r.trackingNumber}` : null, status: "packed", provider: "shiprocket", providerRef: r.providerRef }, `admin:${admin.fullName}`);
@@ -251,7 +255,7 @@ export async function refundAction(orderId: string, input: unknown) {
     const r = z.object({ amount: z.coerce.number().positive().max(10_000_000), reason: z.string().trim().min(3).max(300), restock: z.boolean().default(false) }).parse(input);
     const res = await refundOrder(uuid.parse(orderId), { amount: r.amount, reason: r.reason, actor: `admin:${admin.fullName}`, adminId: admin.id, restock: r.restock });
     revalidateAdmin();
-    return { message: res.status === "manual" ? `Refund of ₹${res.amount} recorded. Transfer it manually (COD / no gateway payment).` : `Refund of ₹${res.amount} sent to Razorpay (${res.status}).`, entity: "order", entityId: orderId, details: r };
+    return { message: res.viaGateway > 0 && res.manual > 0 ? `Refund of ₹${res.amount}: ₹${res.viaGateway} sent to Razorpay (${res.status}); transfer the remaining ₹${res.manual} manually (cash collected on delivery).` : res.status === "manual" ? `Refund of ₹${res.amount} recorded. Transfer it manually (COD / no gateway payment).` : `Refund of ₹${res.amount} sent to Razorpay (${res.status}).`, entity: "order", entityId: orderId, details: r };
   });
 }
 

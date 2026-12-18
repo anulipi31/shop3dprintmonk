@@ -12,13 +12,18 @@ import * as shiprocket from "./shiprocket";
  * serviceability checks and shipment creation use its API instead.
  */
 
-export type Serviceability = { serviceable: boolean; local: boolean; message: string; cod: boolean };
+/**
+ * `cod`: full cash on delivery can be offered here (courier collects cash and COD is switched on).
+ * `courierCod`: the courier can collect cash at this PIN at all — used by partial COD, which works
+ * even when full COD is switched off.
+ */
+export type Serviceability = { serviceable: boolean; local: boolean; message: string; cod: boolean; courierCod: boolean };
 
 export async function checkPincode(pincode: string, settings: ShopSettings): Promise<Serviceability> {
   const s = settings.shipping;
-  if (!PINCODE_RE.test(pincode)) return { serviceable: false, local: false, cod: false, message: "Enter a valid 6-digit PIN code." };
+  if (!PINCODE_RE.test(pincode)) return { serviceable: false, local: false, cod: false, courierCod: false, message: "Enter a valid 6-digit PIN code." };
   if (s.blockedPincodes.includes(pincode) || (s.serviceablePrefixes.length && !s.serviceablePrefixes.some((p) => pincode.startsWith(p))))
-    return { serviceable: false, local: false, cod: false, message: "Sorry, we don't deliver to this PIN code yet. Contact us for alternatives." };
+    return { serviceable: false, local: false, cod: false, courierCod: false, message: "Sorry, we don't deliver to this PIN code yet. Contact us for alternatives." };
   const local = s.localPrefixes.some((p) => pincode.startsWith(p));
 
   if (s.provider === "shiprocket" && shopIntegrations.shiprocket) {
@@ -26,10 +31,10 @@ export async function checkPincode(pincode: string, settings: ShopSettings): Pro
       console.error("[shop] shiprocket serviceability failed:", e);
       return null;
     });
-    if (r && !r.serviceable) return { serviceable: false, local, cod: false, message: "Our courier partners don't serve this PIN code yet." };
-    if (r) return { serviceable: true, local, cod: r.cod && settings.payments.codEnabled, message: local ? "Delivers fast in Delhi NCR" : "Delivery available" };
+    if (r && !r.serviceable) return { serviceable: false, local, cod: false, courierCod: false, message: "Our courier partners don't serve this PIN code yet." };
+    if (r) return { serviceable: true, local, cod: r.cod && settings.payments.codEnabled, courierCod: r.cod, message: local ? "Delivers fast in Delhi NCR" : "Delivery available" };
   }
-  return { serviceable: true, local, cod: settings.payments.codEnabled, message: local ? "Delivers fast in Delhi NCR" : "Delivery available across India" };
+  return { serviceable: true, local, cod: settings.payments.codEnabled, courierCod: true, message: local ? "Delivers fast in Delhi NCR" : "Delivery available across India" };
 }
 
 export const enabledMethods = (settings: ShopSettings) => settings.shipping.methods.filter((m) => m.enabled);

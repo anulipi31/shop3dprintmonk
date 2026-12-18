@@ -2,7 +2,8 @@ import "server-only";
 import { generateReference } from "@/lib/reference";
 import { hashIp } from "@/lib/rate-limit";
 import { shopHref } from "@/shop/config";
-import { toPaise } from "@/shop/lib/money";
+import { round2, toPaise } from "@/shop/lib/money";
+import { advanceSplit, onlineAmountDue, type PaymentMethod } from "@/shop/lib/payment";
 import type { CheckoutInput } from "@/shop/lib/validation";
 import { getCustomer, registerCustomer, startCustomerSession } from "./auth/customer";
 import { randomToken, sha256 } from "./auth/crypto";
@@ -15,7 +16,7 @@ import * as razorpay from "./payments/razorpay";
 import { getSettings } from "./settings";
 import { checkPincode, deliveryEstimate, findMethod } from "./shipping";
 
-export type CheckoutQuoteInput = { shippingMethod?: string; state?: string; pincode?: string; paymentMethod?: "razorpay" | "cod" | null; couponCode?: string | null; email?: string | null };
+export type CheckoutQuoteInput = { shippingMethod?: string; state?: string; pincode?: string; paymentMethod?: PaymentMethod | null; couponCode?: string | null; email?: string | null };
 
 /** Live price preview for the checkout page — exactly the calculation placeOrder will use. */
 export async function checkoutQuote(input: CheckoutQuoteInput) {
@@ -31,7 +32,25 @@ export async function checkoutQuote(input: CheckoutQuoteInput) {
       return { id: m.id, label: m.label, rate: m.rate, free: free || cart.totals.shippingFreeReason === "coupon", etaFrom: eta.from, etaTo: eta.to };
     });
   const codAllowed = codAvailability(settings, cart, service);
-  return { cart, service, methods, cod: codAllowed, razorpayAvailable: onlinePaymentsAvailable(settings) };
+  // Totals as they will be if the customer picks partial COD (the COD fee applies to it too).
+  const codFee = cart.lines.length ? settings.payments.codFee : 0;
+  const partialTotal = round2(cart.totals.grandTotal - cart.totals.codFee + codFee);
+  const partial = partialCodAvailability(settings, cart, service);
+  const partialCod = { ...partial, percent: settings.payments.partialCodAdvancePercent, total: partialTotal, ...advanceSplit(partialTotal, settings.payments.partialCodAdvancePercent) };
+  return { cart, service, methods, cod: codAllowed, partialCod, razorpayAvailable: onlinePaymentsAvailable(settings) };
+}
+
+/**
+ * Partial COD needs online payments (for the advance) and a PIN code where the courier collects
+ * cash. Personalised items stay fully prepaid. The COD order-value limit doesn't apply: the
+ * advance already secures the order.
+ */
+function partialCodAvailability(settings: Awaited<ReturnType<typeof getSettings>>, cart: CartView, service: { courierCod: boolean } | null) {
+  if (!settings.payments.partialCodEnabled) return { available: false, enabled: false, reason: null };
+  if (!onlinePaymentsAvailable(settings)) return { available: false, enabled: true, reason: "Part payment needs online payment, which is temporarily unavailable." };
+  if (service && !service.courierCod) return { available: false, enabled: true, reason: "Cash on delivery isn't available for this PIN code." };
+  if (cart.lines.some((l) => Object.keys(l.customization).length)) return { available: false, enabled: true, reason: "Personalised items must be prepaid." };
+  return { available: true, enabled: true, reason: null };
 }
 
 function codAvailability(settings: Awaited<ReturnType<typeof getSettings>>, cart: CartView, service: { cod: boolean } | null) {
@@ -85,6 +104,9 @@ export async function placeOrder(input: CheckoutInput, ip: string): Promise<Plac
   if (input.paymentMethod === "cod") {
     const cod = codAvailability(settings, cart, service);
     if (!cod.available) throw new ShopError(cod.reason!, 422, "cod");
+  } else if (input.paymentMethod === "cod_advance") {
+    const partial = partialCodAvailability(settings, cart, service);
+    if (!partial.available) throw new ShopError(partial.reason ?? "Part payment isn't available right now.", 422, "cod_advance");
   } else if (!settings.payments.razorpayEnabled || !shopIntegrations.razorpay) {
     throw new ShopError("Online payment is not available right now. Please choose another payment method.", 503, "payments_unavailable");
   }
@@ -146,6 +168,7 @@ export async function placeOrder(input: CheckoutInput, ip: string): Promise<Plac
         cod_fee: t.codFee,
         tax_total: t.taxTotal,
         grand_total: t.grandTotal,
+        advance_amount: input.paymentMethod === "cod_advance" ? advanceSplit(t.grandTotal, settings.payments.partialCodAdvancePercent).advance : 0,
         prices_include_tax: settings.tax.pricesIncludeTax,
         tax_breakdown: t.taxBreakdown,
         coupon_id: t.coupon?.applied ? (await couponId(t.coupon.code)) : null,
@@ -202,16 +225,19 @@ export async function startRazorpay(orderId: string): Promise<PlaceOrderResult> 
   const o = await getOrderById(orderId);
   if (!o) throw new ShopError("Order not found.", 404);
   const base = { orderId: o.id, orderNumber: o.order_number, accessKey: o.access_key, redirect: orderPath(o.order_number, o.access_key, true) };
-  if (o.payment_method !== "razorpay" || o.payment_status === "paid" || o.status !== "pending_payment") return { ...base, payment: null };
+  if (!["razorpay", "cod_advance"].includes(o.payment_method) || o.payment_status === "paid" || o.status !== "pending_payment") return { ...base, payment: null };
   if (!shopIntegrations.razorpay) throw new ShopError("Online payment is not available right now.", 503);
 
   let rzpOrderId = o.payments.find((p) => p.provider === "razorpay" && p.provider_order_id && p.status !== "captured")?.provider_order_id ?? null;
-  const amount = toPaise(o.grand_total);
+  // Full total, or only the advance for partial COD.
+  const due = onlineAmountDue(o);
+  if (due <= 0) throw new ShopError("Nothing to pay online for this order.", 409);
+  const amount = toPaise(due);
   if (!rzpOrderId) {
     try {
       const r = await razorpay.createOrder(amount, o.order_number, { order_number: o.order_number });
       rzpOrderId = r.id;
-      must(await db().from("shop_payments").insert({ order_id: o.id, provider: "razorpay", provider_order_id: r.id, amount: o.grand_total, status: "created" }), "payment row");
+      must(await db().from("shop_payments").insert({ order_id: o.id, provider: "razorpay", provider_order_id: r.id, amount: due, status: "created" }), "payment row");
     } catch (e) {
       console.error("[shop] razorpay order failed:", e);
       // Don't hold stock for an order that can't be paid.
@@ -230,7 +256,7 @@ export async function startRazorpay(orderId: string): Promise<PlaceOrderResult> 
       amount,
       currency: "INR",
       name: settings.store.name,
-      description: `Order ${o.order_number}`,
+      description: o.payment_method === "cod_advance" ? `Advance for order ${o.order_number}` : `Order ${o.order_number}`,
       prefill: { name: o.customer_name, email: o.email, contact: o.phone },
     },
   };

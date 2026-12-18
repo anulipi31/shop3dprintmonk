@@ -2,6 +2,7 @@ import "server-only";
 import { shopUrl } from "@/shop/config";
 import { round2, toPaise, fromPaise } from "@/shop/lib/money";
 import { ORDER_TRANSITIONS, type OrderStatus, type PaymentStatus } from "@/shop/lib/order-status";
+import { advanceReceived, amountReceived, paysOnline, type PaymentMethod } from "@/shop/lib/payment";
 import { safeEqual } from "./auth/crypto";
 import { clearCart } from "./cart";
 import { db, must, ShopError } from "./db";
@@ -30,7 +31,7 @@ export type ShipmentRow = {
 };
 export type OrderRow = {
   id: string; order_number: string; access_key: string; owner_key: string | null; customer_id: string | null; email: string; phone: string; customer_name: string;
-  status: OrderStatus; payment_status: PaymentStatus; payment_method: "razorpay" | "cod";
+  status: OrderStatus; payment_status: PaymentStatus; payment_method: PaymentMethod; advance_amount: number;
   shipping_address: notify.EmailOrder["shipping_address"]; billing_address: notify.EmailOrder["shipping_address"];
   gstin: string | null; business_name: string | null; shipping_method: string; shipping_method_label: string | null;
   estimated_delivery_from: string | null; estimated_delivery_to: string | null;
@@ -49,7 +50,7 @@ function normalize(o: OrderRow): OrderRow {
   const n = (v: unknown) => Number(v ?? 0);
   return {
     ...o,
-    subtotal: n(o.subtotal), discount_total: n(o.discount_total), shipping_total: n(o.shipping_total), cod_fee: n(o.cod_fee), tax_total: n(o.tax_total), grand_total: n(o.grand_total),
+    advance_amount: n(o.advance_amount), subtotal: n(o.subtotal), discount_total: n(o.discount_total), shipping_total: n(o.shipping_total), cod_fee: n(o.cod_fee), tax_total: n(o.tax_total), grand_total: n(o.grand_total),
     items: (o.items ?? []).map((i) => ({ ...i, unit_price: n(i.unit_price), line_subtotal: n(i.line_subtotal), discount: n(i.discount), tax_rate: n(i.tax_rate), tax_amount: n(i.tax_amount), line_total: n(i.line_total) })),
     events: (o.events ?? []).sort((a, b) => a.created_at.localeCompare(b.created_at)),
     shipments: (o.shipments ?? []).sort((a, b) => a.created_at.localeCompare(b.created_at)),
@@ -137,10 +138,11 @@ export async function finalizePaidOrder(orderId: string, p: { providerOrderId: s
       p_raw: p.raw ?? {},
     }),
     "mark paid",
-  ) as { transitioned: boolean; order_number: string; late?: boolean };
+  ) as { transitioned: boolean; order_number: string; late?: boolean; advance?: boolean };
   if (!res.transitioned) return { transitioned: false };
   const settings = await getSettings();
-  if (settings.tax.enableGstInvoice) await db().rpc("shop_assign_invoice_number", { p_order_id: orderId, p_prefix: settings.store.invoicePrefix });
+  // Partial COD: only the advance is paid; the invoice is issued once the balance is collected on delivery.
+  if (settings.tax.enableGstInvoice && !res.advance) await db().rpc("shop_assign_invoice_number", { p_order_id: orderId, p_prefix: settings.store.invoicePrefix });
   const o = await getOrderById(orderId);
   if (o) await afterConfirmed(o, true);
   return { transitioned: true };
@@ -179,15 +181,18 @@ export async function updateOrderStatus(orderId: string, next: OrderStatus, acto
   if (next === "cancelled") return cancelOrder(orderId, { actor, reason: note ?? null });
   if (next === "refunded") throw new ShopError("Use “Refund” to refund an order.", 400);
   if (!ORDER_TRANSITIONS[o.status].includes(next)) throw new ShopError(`An order can't move from ${o.status} to ${next}.`, 409);
-  if (o.status === "pending_payment" && o.payment_method === "razorpay" && next !== "payment_confirmed")
+  if (o.status === "pending_payment" && paysOnline(o.payment_method) && next !== "payment_confirmed")
     throw new ShopError("Confirm the payment first.", 409);
 
   const patch: Record<string, unknown> = { status: next };
-  if (next === "payment_confirmed" && o.payment_status !== "paid") {
+  if (next === "payment_confirmed" && o.payment_method === "cod_advance" && ["pending", "failed"].includes(o.payment_status)) {
+    // Advance confirmed by hand: the balance is still due in cash on delivery.
+    patch.payment_status = "cod_pending";
+  } else if (next === "payment_confirmed" && o.payment_status !== "paid" && o.payment_status !== "cod_pending") {
     patch.payment_status = "paid";
     patch.paid_at = new Date().toISOString();
   }
-  // COD: cash collected on delivery.
+  // COD and partial COD: the (remaining) cash is collected on delivery.
   if (next === "delivered" && o.payment_status === "cod_pending") {
     patch.payment_status = "paid";
     patch.paid_at = new Date().toISOString();
@@ -244,12 +249,14 @@ export async function cancelOrder(orderId: string, opts: { actor: string; reason
   await addEvent(orderId, { status: "cancelled", note: opts.reason ? `Cancelled: ${opts.reason}` : "Cancelled", actor: opts.actor });
 
   let refundNote: string | null = null;
-  if (o.payment_status === "paid" && (opts.refund ?? true)) {
-    const r = await refundOrder(orderId, { amount: o.grand_total, reason: opts.reason ?? "Order cancelled", actor: opts.actor, adminId: null, silent: true, markStatus: false }).catch((e) => {
+  // Refund what was actually paid: the full total, or just the advance of a partial-COD order.
+  const received = o.payment_status === "paid" || advanceReceived(o) ? amountReceived(o) : 0;
+  if (received > 0 && (opts.refund ?? true)) {
+    const r = await refundOrder(orderId, { amount: received, reason: opts.reason ?? "Order cancelled", actor: opts.actor, adminId: null, silent: true, markStatus: false }).catch((e) => {
       console.error("[shop] auto refund failed:", e);
       return null;
     });
-    refundNote = r ? `A refund of ₹${o.grand_total} has been issued to your original payment method.` : "Our team will process your refund shortly.";
+    refundNote = r ? `A refund of ₹${received} has been issued to your original payment method.` : "Our team will process your refund shortly.";
   }
   const fresh = (await getOrderById(orderId))!;
   await notify.sendOrderCancelled(toEmailOrder(fresh), opts.reason, refundNote);
@@ -263,29 +270,45 @@ export async function refundOrder(orderId: string, opts: { amount: number; reaso
   const refunded = o.refunds.filter((r) => r.status !== "failed").reduce((s, r) => s + r.amount, 0);
   const amount = round2(opts.amount);
   if (amount <= 0) throw new ShopError("Enter a refund amount.", 422);
-  if (amount > round2(o.grand_total - refunded) + 0.001) throw new ShopError(`You can refund at most ₹${round2(o.grand_total - refunded)}.`, 422);
-  if (!["paid", "partially_refunded"].includes(o.payment_status)) throw new ShopError("Only paid orders can be refunded.", 409);
+  // Only money actually received can be refunded (for partial COD before delivery: the advance).
+  const received = amountReceived(o);
+  if (!(["paid", "partially_refunded"].includes(o.payment_status) || advanceReceived(o)) || received <= 0) throw new ShopError("Only paid orders can be refunded.", 409);
+  if (amount > round2(received - refunded) + 0.001) throw new ShopError(`You can refund at most ₹${round2(received - refunded)}.`, 422);
 
   const captured = o.payments.find((p) => p.status === "captured" && p.provider === "razorpay" && p.provider_payment_id);
   let providerRefundId: string | null = null;
   let status: "processed" | "pending" | "manual" = "manual";
-  if (captured && shopIntegrations.razorpay) {
-    const r = await razorpay.refundPayment(captured.provider_payment_id!, toPaise(amount), { order: o.order_number, reason: opts.reason.slice(0, 200) });
+  // The gateway can only return what it captured. For partial COD that is the advance: a larger
+  // refund is split — the advance back through Razorpay, the cash part recorded as a manual refund.
+  const refundedViaGateway = o.refunds.filter((r) => r.status !== "failed" && r.provider_refund_id).reduce((sum, r) => sum + r.amount, 0);
+  const gatewayLeft = captured ? round2(captured.amount - refundedViaGateway) : 0;
+  const canGateway = !!captured && shopIntegrations.razorpay;
+  // Other methods: unchanged — the whole refund goes through the gateway when there is a captured payment.
+  const viaGateway = !canGateway ? 0 : o.payment_method !== "cod_advance" ? amount : round2(Math.max(0, Math.min(amount, gatewayLeft)));
+  const manualPart = round2(amount - viaGateway);
+  if (viaGateway > 0) {
+    const r = await razorpay.refundPayment(captured!.provider_payment_id!, toPaise(viaGateway), { order: o.order_number, reason: opts.reason.slice(0, 200) });
     providerRefundId = r.id;
     status = r.status === "processed" ? "processed" : "pending";
+    must(
+      await db().from("shop_refunds").insert({ order_id: orderId, payment_id: captured!.id, provider_refund_id: providerRefundId, amount: viaGateway, reason: opts.reason, status, admin_id: opts.adminId }),
+      "record refund",
+    );
   }
-  must(
-    await db().from("shop_refunds").insert({ order_id: orderId, payment_id: captured?.id ?? null, provider_refund_id: providerRefundId, amount, reason: opts.reason, status, admin_id: opts.adminId }),
-    "record refund",
-  );
-  const full = round2(refunded + amount) >= round2(o.grand_total);
+  if (manualPart > 0) {
+    must(
+      await db().from("shop_refunds").insert({ order_id: orderId, payment_id: viaGateway > 0 ? null : (captured?.id ?? null), provider_refund_id: null, amount: manualPart, reason: opts.reason, status: "manual", admin_id: opts.adminId }),
+      "record refund",
+    );
+  }
+  const full = round2(refunded + amount) >= round2(received);
   const patch: Record<string, unknown> = { payment_status: full ? "refunded" : "partially_refunded" };
   if (full && opts.markStatus !== false) patch.status = "refunded";
   await db().from("shop_orders").update(patch).eq("id", orderId);
-  await addEvent(orderId, { status: full && opts.markStatus !== false ? "refunded" : null, payment_status: patch.payment_status as PaymentStatus, note: `Refund of ₹${amount}${status === "manual" ? " (recorded manually)" : ""}: ${opts.reason}`, actor: opts.actor });
+  await addEvent(orderId, { status: full && opts.markStatus !== false ? "refunded" : null, payment_status: patch.payment_status as PaymentStatus, note: `Refund of ₹${amount}${viaGateway > 0 && manualPart > 0 ? ` (₹${viaGateway} via Razorpay, ₹${manualPart} recorded manually)` : status === "manual" ? " (recorded manually)" : ""}: ${opts.reason}`, actor: opts.actor });
   if (opts.restock) await db().rpc("shop_release_order_stock", { p_order_id: orderId, p_reason: "refund", p_release_coupon: false });
   if (!opts.silent) await notify.sendRefundProcessed(toEmailOrder(o), amount);
-  return { amount, status };
+  return { amount, status, viaGateway, manual: manualPart };
 }
 
 export async function upsertShipment(orderId: string, s: { id?: string | null; carrier: string | null; trackingNumber: string | null; trackingUrl: string | null; status: string; provider?: string; providerRef?: string | null }, actor: string) {
@@ -317,7 +340,7 @@ export async function expireUnpaidOrders() {
     .from("shop_orders")
     .select("id, order_number, payments:shop_payments (provider_order_id)")
     .eq("status", "pending_payment")
-    .eq("payment_method", "razorpay")
+    .in("payment_method", ["razorpay", "cod_advance"])
     .lt("created_at", cutoff)
     .limit(100);
   let expired = 0;

@@ -1,4 +1,5 @@
 import { round2 } from "./money";
+import { collectsCash, type PaymentMethod } from "./payment";
 
 /**
  * The single price calculator for carts, checkout and orders. Pure and
@@ -32,7 +33,7 @@ export type PricingInput = {
   lines: PricingLine[];
   coupon: CouponRule | null;
   shipping: { id: string; label: string; rate: number; freeAbove: number | null } | null;
-  paymentMethod: "razorpay" | "cod" | null;
+  paymentMethod: PaymentMethod | null;
   codFee: number;
   pricesIncludeTax: boolean;
   shippingGstRate: number;
@@ -121,7 +122,8 @@ export function computeTotals(input: PricingInput): Totals {
       if (s.freeAbove != null) amountForFreeShipping = round2(s.freeAbove - afterDiscount);
     }
   }
-  const codFee = input.paymentMethod === "cod" && lines.length ? round2(input.codFee) : 0;
+  // Charged whenever the courier collects cash, including the balance of a partial-COD order.
+  const codFee = input.paymentMethod && collectsCash(input.paymentMethod) && lines.length ? round2(input.codFee) : 0;
 
   // ── GST ───────────────────────────────────────────────────────────────────
   const inclusive = input.pricesIncludeTax;

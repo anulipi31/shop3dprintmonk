@@ -4,7 +4,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
-import { Banknote, CreditCard, LoaderCircle, Lock, ShieldCheck, Truck } from "lucide-react";
+import { Banknote, CreditCard, HandCoins, LoaderCircle, Lock, ShieldCheck, Truck } from "lucide-react";
 import { shopHref } from "@/shop/config";
 import { PERSONALISED_NEEDS_ONLINE_PAYMENT } from "@/shop/lib/customization";
 import { formatDeliveryRange } from "@/shop/lib/delivery";
@@ -26,6 +26,7 @@ type Quote = {
   methods: { id: string; label: string; rate: number; free: boolean; etaFrom: string; etaTo: string }[];
   cod: { available: boolean; reason: string | null };
   razorpayAvailable: boolean;
+  partialCod: { available: boolean; enabled: boolean; reason: string | null; percent: number; total: number; advance: number; balance: number };
 };
 type PlaceResult = { orderNumber: string; accessKey: string; redirect: string; payment: Parameters<typeof payWithRazorpay>[0] | null };
 
@@ -45,7 +46,7 @@ export function CheckoutForm({ customer, addresses, gstEnabled, codFee }: { cust
   const [gstin, setGstin] = useState("");
   const [businessName, setBusinessName] = useState("");
   const [method, setMethod] = useState<string>("");
-  const [payment, setPayment] = useState<"razorpay" | "cod">("razorpay");
+  const [payment, setPayment] = useState<"razorpay" | "cod" | "cod_advance">("razorpay");
   const [notes, setNotes] = useState("");
   const [createAccount, setCreateAccount] = useState(false);
   const [password, setPassword] = useState("");
@@ -71,7 +72,8 @@ export function CheckoutForm({ customer, addresses, gstEnabled, codFee }: { cust
         setQuote(q);
         setQuoteErr(null);
         if (!method && q.methods[0]) setMethod(q.methods[0].id);
-        if (payment === "cod" && !q.cod.available) setPayment("razorpay");
+        if (payment === "cod" && !q.cod.available) setPayment(q.partialCod?.available ? "cod_advance" : "razorpay");
+        if (payment === "cod_advance" && !q.partialCod?.available) setPayment(q.razorpayAvailable || !q.cod.available ? "razorpay" : "cod");
         if (payment === "razorpay" && !q.razorpayAvailable && q.cod.available) setPayment("cod");
       } catch (e) {
         if (!cancelled) setQuoteErr(e instanceof ApiError ? e.message : "Couldn't calculate totals.");
@@ -84,7 +86,9 @@ export function CheckoutForm({ customer, addresses, gstEnabled, codFee }: { cust
   }, [method, ship.state, pin, payment, contact.email, requote]);
 
   const cart = quote?.cart;
-  const canPay = !!quote && (quote.razorpayAvailable || quote.cod.available);
+  const canPay = !!quote && (quote.razorpayAvailable || quote.cod.available || !!quote.partialCod?.available);
+  // With partial COD only the advance is charged online now; the rest is collected on delivery.
+  const advanceNow = payment === "cod_advance" && quote?.partialCod?.available ? quote.partialCod.advance : null;
   const payload = useMemo(
     () => ({
       idempotencyKey: idemKey,
@@ -275,6 +279,16 @@ export function CheckoutForm({ customer, addresses, gstEnabled, codFee }: { cust
                   <span className="text-sm text-muted">{quote.cod.available ? "Pay in cash or UPI when your order arrives" : quote.cod.reason}</span>
                 </span>
               </label>
+              {quote.partialCod?.enabled && (
+                <label className={`flex items-center gap-4 rounded-xl border p-4 ${!quote.partialCod.available ? "cursor-not-allowed opacity-50" : "cursor-pointer"} ${payment === "cod_advance" ? "border-accent ring-2 ring-accent/20" : "border-line"}`}>
+                  <input type="radio" name="pay" className="h-4 w-4 accent-[var(--color-accent-ink)]" disabled={!quote.partialCod.available} checked={payment === "cod_advance"} onChange={() => setPayment("cod_advance")} />
+                  <HandCoins className="h-5 w-5 text-accent-ink" />
+                  <span className="flex-1">
+                    <span className="block font-semibold">Pay {quote.partialCod.percent}% now, rest on delivery{codFee > 0 && quote.partialCod.available ? <span className="font-normal text-muted"> (+{formatINR(codFee)})</span> : null}</span>
+                    <span className="text-sm text-muted">{quote.partialCod.available ? `Pay ${formatINR(quote.partialCod.advance)} online now · ${formatINR(quote.partialCod.balance)} in cash or UPI when your order arrives` : quote.partialCod.reason}</span>
+                  </span>
+                </label>
+              )}
             </div>
           )}
           <div className="mt-5">
@@ -340,7 +354,7 @@ export function CheckoutForm({ customer, addresses, gstEnabled, codFee }: { cust
         ) : (
           <button type="submit" disabled={placing || !cart || cart.hasIssues || !canPay || quote?.service?.serviceable === false} className="flex h-13 w-full items-center justify-center gap-2 rounded-full bg-accent font-semibold text-ink-950 hover:bg-accent-soft disabled:opacity-60">
             {placing ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Lock className="h-4 w-4" />}
-            {payment === "cod" ? "Place order" : "Pay"} {cart ? formatINR(cart.totals.grandTotal) : ""}
+            {payment === "cod" ? "Place order" : "Pay"} {advanceNow !== null ? `${formatINR(advanceNow)} now` : cart ? formatINR(cart.totals.grandTotal) : ""}
           </button>
         )}
         <p className="flex items-center justify-center gap-2 text-xs text-muted"><ShieldCheck className="h-4 w-4" /> Payments are processed by Razorpay. We never see or store card details.</p>

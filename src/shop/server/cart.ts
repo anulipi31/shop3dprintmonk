@@ -4,6 +4,7 @@ import { resolveCustomization, parseCustomizationOptions } from "@/shop/lib/cust
 import { round2 } from "@/shop/lib/money";
 import { computeTotals, type CouponRule, type Totals } from "@/shop/lib/pricing";
 import { stateCode } from "@/shop/lib/india";
+import type { PaymentMethod } from "@/shop/lib/payment";
 import type { CartLineView, CustomizationInput } from "@/shop/lib/types";
 import { getCustomer } from "./auth/customer";
 import { randomToken, sha256 } from "./auth/crypto";
@@ -136,7 +137,7 @@ export async function loadCartLines(ownerKey: string) {
  * The cart with fully computed totals. Coupon, shipping method, destination state
  * and payment method can be supplied by checkout; defaults are used for the cart page.
  */
-export async function getCartView(opts: { ownerKey?: string | null; shippingMethod?: string; state?: string; paymentMethod?: "razorpay" | "cod" | null; email?: string | null; couponCode?: string | null } = {}): Promise<CartView> {
+export async function getCartView(opts: { ownerKey?: string | null; shippingMethod?: string; state?: string; paymentMethod?: PaymentMethod | null; email?: string | null; couponCode?: string | null } = {}): Promise<CartView> {
   const settings = await getSettings();
   const ownerKey = opts.ownerKey !== undefined ? opts.ownerKey : shopConfigured() ? await getOwnerKey(false) : null;
   const loaded = ownerKey ? await loadCartLines(ownerKey) : { id: null, couponCode: null, lines: [] as CartLineInternal[] };

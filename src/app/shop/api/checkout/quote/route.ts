@@ -10,7 +10,7 @@ const schema = z.object({
   shippingMethod: z.string().max(30).optional(),
   state: z.enum(STATE_NAMES).optional().catch(undefined),
   pincode: z.string().regex(/^\d{6}$/).optional().catch(undefined),
-  paymentMethod: z.enum(["razorpay", "cod"]).nullable().optional(),
+  paymentMethod: z.enum(["razorpay", "cod", "cod_advance"]).nullable().optional(),
   email: z.email().nullable().optional().catch(null),
 });
 
@@ -19,7 +19,7 @@ export const POST = route(
   async (req) => {
     // Coupons are applied only through /api/cart/coupon (strictly rate-limited), never here.
     const q = await checkoutQuote({ ...schema.parse(await body(req)), couponCode: undefined });
-    return json({ cart: publicCart(q.cart), service: q.service, methods: q.methods, cod: q.cod, razorpayAvailable: q.razorpayAvailable });
+    return json({ cart: publicCart(q.cart), service: q.service, methods: q.methods, cod: q.cod, partialCod: q.partialCod, razorpayAvailable: q.razorpayAvailable });
   },
   { rate: ["quote", 120, 60_000] },
 );
