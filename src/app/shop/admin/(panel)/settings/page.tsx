@@ -27,7 +27,7 @@ export default async function SettingsAdmin() {
     ["SMS (MSG91)", messagingIntegrations.sms],
     ["PIN code → city lookup", Boolean(pinLookupUrl())],
   ] as const;
-  const templates = (["cod_confirm", "otp", "cart_reminder"] as const).map((k) => [k, channelsFor(k)] as const);
+  const templates = (["cod_confirm", "otp", "cart_reminder", "order_confirmed", "order_printing", "order_photo", "order_shipped", "order_out_for_delivery", "order_delivered", "review_request"] as const).map((k) => [k, channelsFor(k)] as const);
   const anyMessaging = messagingIntegrations.whatsapp || messagingIntegrations.sms;
   return (
     <>
@@ -39,9 +39,10 @@ export default async function SettingsAdmin() {
         </ul>
         {anyMessaging && (
           <p className="mt-3 text-xs text-muted">
-            Message templates: {templates.map(([k, ch]) => `${k.replace("_", " ")} — ${ch.length ? ch.join(" + ") : "not configured"}`).join(" · ")}
+            Message templates: {templates.map(([k, ch]) => `${k.replaceAll("_", " ")} — ${ch.length ? ch.join(" + ") : "not configured"}`).join(" · ")}
           </p>
         )}
+        {s.afterSales.whatsappOrderUpdates && !messagingIntegrations.whatsapp && <p className="mt-3 text-xs text-muted">WhatsApp order updates are on, but WhatsApp isn&apos;t configured: printing, photo and out-for-delivery updates go by email instead.</p>}
         {!shopIntegrations.razorpay && <div className="mt-3"><Notice tone="warning">Set RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET and RAZORPAY_WEBHOOK_SECRET to accept online payments.</Notice></div>}
       </div>
       <div className="grid max-w-4xl gap-6">

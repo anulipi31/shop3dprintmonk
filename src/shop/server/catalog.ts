@@ -324,13 +324,13 @@ export async function searchSuggestions(q: string) {
   };
 }
 
-export type Review = { id: string; authorName: string; rating: number; title: string | null; body: string | null; verified: boolean; createdAt: string };
+export type Review = { id: string; authorName: string; rating: number; title: string | null; body: string | null; verified: boolean; createdAt: string; photos: string[] };
 
 export async function getReviews(productId: string, limit = 20): Promise<{ reviews: Review[]; distribution: number[] }> {
   if (!shopConfigured()) return { reviews: [], distribution: [0, 0, 0, 0, 0] };
   const { data } = await db()
     .from("shop_reviews")
-    .select("id, author_name, rating, title, body, verified_purchase, created_at")
+    .select("id, author_name, rating, title, body, verified_purchase, created_at, photo_urls")
     .eq("product_id", productId)
     .eq("status", "approved")
     .order("created_at", { ascending: false })
@@ -338,7 +338,7 @@ export async function getReviews(productId: string, limit = 20): Promise<{ revie
   const all = data ?? [];
   const distribution = [5, 4, 3, 2, 1].map((n) => all.filter((r) => r.rating === n).length);
   return {
-    reviews: all.slice(0, limit).map((r) => ({ id: r.id, authorName: r.author_name, rating: r.rating, title: r.title, body: r.body, verified: r.verified_purchase, createdAt: r.created_at })),
+    reviews: all.slice(0, limit).map((r) => ({ id: r.id, authorName: r.author_name, rating: r.rating, title: r.title, body: r.body, verified: r.verified_purchase, createdAt: r.created_at, photos: ((r.photo_urls ?? []) as string[]).filter((u) => u.startsWith("https://") || u.startsWith("http://")) })),
     distribution,
   };
 }

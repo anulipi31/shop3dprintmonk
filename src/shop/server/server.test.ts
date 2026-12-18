@@ -79,4 +79,18 @@ describe("admin roles", () => {
     expect(can("manager", "quotes")).toBe(true);
     expect(can("staff", "quotes")).toBe(false);
   });
+  it("lets staff handle returns and the photo before dispatch, but not refund them (Phase 4)", () => {
+    // Returns, printing photos: "orders". Refunding a return also needs "refunds".
+    expect(can("staff", "orders")).toBe(true);
+    expect(can("staff", "refunds")).toBe(false);
+    expect(can("manager", "refunds")).toBe(true);
+  });
+  it("keeps reminder campaigns to owners and managers (Phase 4)", () => {
+    expect(can("owner", "discounts")).toBe(true);
+    expect(can("manager", "discounts")).toBe(true);
+    expect(can("staff", "discounts")).toBe(false);
+  });
+  it("lets every role moderate reviews (photo rewards are sent on approval)", () => {
+    for (const r of ["owner", "manager", "staff"] as const) expect(can(r, "reviews")).toBe(true);
+  });
 });

@@ -336,3 +336,114 @@ export function sendCartReminder(r: { email: string; name: string | null; items:
     `You left something in your cart: ${r.link}${r.coupon ? ` — code ${r.coupon.code} for ${r.coupon.percent}% off` : ""}. Stop cart reminders: ${r.unsubscribe}`,
   );
 }
+
+// ── Phase 4: order updates, returns, review requests, reminders ────────────
+const greet = (name: string) => p(`Hi ${esc(name.trim().split(/\s+/)[0] || "there")},`);
+const photoBlock = (url: string | null) =>
+  url ? `<p style="margin:16px 0"><img src="${esc(url)}" alt="Photo of your finished item" width="100%" style="max-width:520px;border-radius:12px;display:block"></p>` : "";
+
+export function sendOrderPrinting(o: EmailOrder) {
+  return toCustomer(
+    o.email,
+    `Now printing — ${o.order_number}`,
+    "Your order is on the printer",
+    greet(o.customer_name) + p(`We've started printing order <strong>${esc(o.order_number)}</strong>. We'll let you know as soon as it ships.`) + btn(orderLink(o), "View order"),
+    `Order ${o.order_number} is being printed. ${orderLink(o)}`,
+  );
+}
+
+export function sendOrderPhoto(o: EmailOrder, photoUrl: string | null) {
+  return toCustomer(
+    o.email,
+    `Your item is ready — ${o.order_number}`,
+    "Here's your finished item",
+    greet(o.customer_name) + p(`Your order <strong>${esc(o.order_number)}</strong> is printed and checked. Here's a photo before we pack it:`) + photoBlock(photoUrl) +
+      p("You can see the photo on your order page too.") + btn(orderLink(o), "View order"),
+    `Order ${o.order_number} is printed. See the photo: ${orderLink(o)}`,
+  );
+}
+
+export function sendOrderOutForDelivery(o: EmailOrder) {
+  const cash = o.payment_status === "cod_pending";
+  return toCustomer(
+    o.email,
+    `Out for delivery — ${o.order_number}`,
+    "Arriving today",
+    greet(o.customer_name) + p(`Order <strong>${esc(o.order_number)}</strong> is out for delivery and should reach you today.`) +
+      (cash ? p("Please keep the cash-on-delivery amount ready.") : "") + btn(orderLink(o), "Track order"),
+    `Order ${o.order_number} is out for delivery today. ${orderLink(o)}`,
+  );
+}
+
+export type ReturnEmail = { email: string; customerName: string; orderNumber: string; returnNumber: string; type: "return" | "replacement"; link: string };
+const RETURN_COPY: Record<string, (r: ReturnEmail, extra: { note?: string | null; amount?: string | null }) => [string, string, string]> = {
+  requested: (r) => [`We received your ${r.type} request ${r.returnNumber}`, "Request received", `We've received your ${r.type} request <strong>${esc(r.returnNumber)}</strong> for order ${esc(r.orderNumber)}. We'll review it within 2 working days and email you.`],
+  approved: (r) => [`Your ${r.type} request ${r.returnNumber} is approved`, "Request approved", `Good news — your ${r.type} request <strong>${esc(r.returnNumber)}</strong> is approved. We'll be in touch about collecting the item if it needs to come back to us.`],
+  rejected: (r) => [`About your ${r.type} request ${r.returnNumber}`, "Request not approved", `We're sorry — we couldn't approve your ${r.type} request <strong>${esc(r.returnNumber)}</strong>.`],
+  received: (r) => [`We received your item — ${r.returnNumber}`, "Item received", `We've received the item for request <strong>${esc(r.returnNumber)}</strong> and are checking it now.`],
+  refunded: (r, x) => [`Refund issued — ${r.returnNumber}`, "Refund issued", `We've refunded <strong>${esc(x.amount ?? "")}</strong> for request <strong>${esc(r.returnNumber)}</strong>. Online payments reach your account in 5–7 working days.`],
+  replaced: (r) => [`Replacement on its way — ${r.returnNumber}`, "Replacement sent", `Your replacement for request <strong>${esc(r.returnNumber)}</strong> is being prepared. You'll get the tracking details once it ships.`],
+  closed: (r) => [`Request closed — ${r.returnNumber}`, "Request closed", `Your request <strong>${esc(r.returnNumber)}</strong> is now closed.`],
+};
+
+export function sendReturnUpdate(r: ReturnEmail, status: string, extra: { note?: string | null; amount?: string | null } = {}) {
+  const copy = RETURN_COPY[status];
+  if (!copy) return Promise.resolve({ ok: false, error: "no email for this status" } as SendResult);
+  const [subject, title, body] = copy(r, extra);
+  return toCustomer(
+    r.email,
+    subject,
+    title,
+    greet(r.customerName) + p(body) + (extra.note ? p(`<strong>Note from us:</strong> ${esc(extra.note)}`) : "") + btn(r.link, "View request"),
+    `${subject}. ${extra.note ? `Note: ${extra.note}. ` : ""}${r.link}`,
+  );
+}
+
+export function sendReviewRequest(r: { email: string; customerName: string; orderNumber: string; link: string; rewardPercent: number }) {
+  return toCustomer(
+    r.email,
+    `How did we do? Review your order ${r.orderNumber}`,
+    "How's your print?",
+    greet(r.customerName) + p(`We hope you're enjoying order <strong>${esc(r.orderNumber)}</strong>. A quick review helps other customers and helps us print better.`) +
+      (r.rewardPercent > 0 ? p(`Add a photo and we'll send you <strong>${esc(r.rewardPercent)}% off</strong> your next order once your review is approved.`) : "") +
+      btn(r.link, "Write a review") + small("The link works only for your order, no sign-in needed."),
+    `Review your order ${r.orderNumber}: ${r.link}`,
+  );
+}
+
+export function sendReviewReward(r: { email: string; customerName: string; code: string; percent: number; until: string }) {
+  return toCustomer(
+    r.email,
+    `Thanks for your photo review — ${r.percent}% off inside`,
+    "Thanks for your review",
+    greet(r.customerName) + p("Your photo review is now live. As a thank-you, here's a code for your next order:") +
+      `<p style="font-size:24px;font-weight:700;letter-spacing:2px;margin:16px 0;font-family:monospace">${esc(r.code)}</p>` +
+      p(`<strong>${esc(r.percent)}% off</strong>, one use, valid until ${esc(r.until)}.`) + btn(shopUrl("/"), "Shop now"),
+    `Thanks for your review! Code ${r.code} gives ${r.percent}% off (one use, until ${r.until}).`,
+  );
+}
+
+export function sendReminder(r: { email: string; name: string | null; subject: string; title: string; message: string; link: string; linkLabel: string; coupon: string | null; unsubscribe: string }) {
+  return toCustomer(
+    r.email,
+    r.subject,
+    r.title,
+    greet(r.name ?? "") + r.message.split(/\n{2,}/).map((para) => p(esc(para).replace(/\n/g, "<br>"))).join("") +
+      (r.coupon ? p(`Use code <strong>${esc(r.coupon)}</strong> at checkout.`) : "") + btn(r.link, r.linkLabel) +
+      small(`You get these because you asked for reminders. <a href="${esc(r.unsubscribe)}">Stop reminders</a>.`),
+    `${r.message}\n\n${r.coupon ? `Code: ${r.coupon}\n` : ""}${r.link}\n\nStop reminders: ${r.unsubscribe}`,
+  );
+}
+
+export async function sendAdminReturnRequested(r: { orderNumber: string; returnNumber: string; type: string; reason: string; customer: string; orderId: string }) {
+  const to = await adminRecipients();
+  if (!to.length) return;
+  const url = shopUrl(`/admin/orders/${r.orderId}`);
+  const res = await sendEmail({
+    to,
+    subject: `↩ ${r.type === "replacement" ? "Replacement" : "Return"} request ${r.returnNumber} — order ${r.orderNumber}`,
+    html: layout(`${r.type === "replacement" ? "Replacement" : "Return"} request ${r.returnNumber}`, rows([["Order", r.orderNumber], ["Customer", r.customer], ["Reason", r.reason]]) + btn(url, "Review in admin")),
+    text: `${r.type} request ${r.returnNumber} for order ${r.orderNumber} (${r.reason}). ${url}`,
+  });
+  if (!res.ok) console.error("[shop] admin return email failed:", res.error);
+}

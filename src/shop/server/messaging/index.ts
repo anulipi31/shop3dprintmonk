@@ -12,6 +12,15 @@ import { safeEqual } from "../auth/crypto";
  *   cod_confirm    {{1}} first name, {{2}} order number, {{3}} amount, {{4}} confirm link
  *   otp            {{1}} code (WhatsApp authentication templates also get the copy-code button)
  *   cart_reminder  {{1}} first name, {{2}} link back to the cart   (WhatsApp only)
+ * Order updates and review requests (WhatsApp only, Phase 4):
+ *   order_confirmed         {{1}} first name, {{2}} order number, {{3}} order link
+ *   order_printing          {{1}} first name, {{2}} order number, {{3}} order link
+ *   order_photo             IMAGE header (photo of the finished item); {{1}} first name, {{2}} order number, {{3}} order link
+ *   order_shipped           {{1}} first name, {{2}} order number, {{3}} courier, {{4}} tracking link
+ *   order_out_for_delivery  {{1}} first name, {{2}} order number, {{3}} order link
+ *   order_delivered         {{1}} first name, {{2}} order number, {{3}} order link
+ *   review_request          {{1}} first name, {{2}} order number, {{3}} review link
+ * The template for kind `x_y` is read from WHATSAPP_TEMPLATE_X_Y (MSG91: MSG91_TEMPLATE_X_Y, COD/OTP only).
  */
 
 const env = (k: string) => (process.env[k] ?? "").trim();
@@ -25,14 +34,15 @@ export const messagingEnv = {
     get appSecret() { return env("WHATSAPP_APP_SECRET"); },
     get verifyToken() { return env("WHATSAPP_VERIFY_TOKEN"); },
     template(kind: MessageKind) {
-      return { cod_confirm: env("WHATSAPP_TEMPLATE_COD_CONFIRM"), otp: env("WHATSAPP_TEMPLATE_OTP"), cart_reminder: env("WHATSAPP_TEMPLATE_CART_REMINDER") }[kind];
+      return env(`WHATSAPP_TEMPLATE_${kind.toUpperCase()}`);
     },
   },
   msg91: {
     get authKey() { return env("MSG91_AUTH_KEY"); },
     get apiBase() { return (env("MSG91_API_BASE") || "https://control.msg91.com/api/v5").replace(/\/$/, ""); },
     template(kind: MessageKind) {
-      return { cod_confirm: env("MSG91_TEMPLATE_COD_CONFIRM"), otp: env("MSG91_TEMPLATE_OTP"), cart_reminder: "" }[kind];
+      // SMS (DLT) is used for COD confirmation and sign-in codes only.
+      return kind === "cod_confirm" || kind === "otp" ? env(`MSG91_TEMPLATE_${kind.toUpperCase()}`) : "";
     },
   },
 };
@@ -56,10 +66,14 @@ export const canMessage = (kind: MessageKind) => channelsFor(kind).length > 0;
 
 export type SendOutcome = { ok: true; channel: Channel } | { ok: false; error: string };
 
-const LIMITS: Record<MessageKind, number[]> = { cod_confirm: [30, 30, 20, 200], otp: [8], cart_reminder: [30, 200] };
+const LIMITS: Record<MessageKind, number[]> = {
+  cod_confirm: [30, 30, 20, 200], otp: [8], cart_reminder: [30, 200],
+  order_confirmed: [30, 30, 200], order_printing: [30, 30, 200], order_photo: [30, 30, 200], order_shipped: [30, 30, 40, 200],
+  order_out_for_delivery: [30, 30, 200], order_delivered: [30, 30, 200], review_request: [30, 30, 200],
+};
 
 /** Sends with the first channel that works (WhatsApp, then SMS). `only` restricts the channels. Never throws. */
-export async function sendMessage(phone: string | null | undefined, kind: MessageKind, values: string[], only?: Channel[]): Promise<SendOutcome> {
+export async function sendMessage(phone: string | null | undefined, kind: MessageKind, values: string[], only?: Channel[], opts: { imageUrl?: string } = {}): Promise<SendOutcome> {
   const to = msisdn(phone);
   if (!to) return { ok: false, error: "no valid mobile number" };
   const params = values.map((v, i) => messageParam(v, LIMITS[kind][i] ?? 60));
@@ -68,7 +82,7 @@ export async function sendMessage(phone: string | null | undefined, kind: Messag
   let last = "";
   for (const ch of channels) {
     try {
-      if (ch === "whatsapp") await sendWhatsApp(to, kind, params);
+      if (ch === "whatsapp") await sendWhatsApp(to, kind, params, opts.imageUrl);
       else await sendMsg91(to, kind, params);
       return { ok: true, channel: ch };
     } catch (e) {
@@ -86,9 +100,11 @@ async function post(url: string, headers: Record<string, string>, body: unknown)
   return text;
 }
 
-async function sendWhatsApp(to: string, kind: MessageKind, params: string[]) {
+async function sendWhatsApp(to: string, kind: MessageKind, params: string[], imageUrl?: string) {
   const w = messagingEnv.whatsapp;
   const components: unknown[] = [{ type: "body", parameters: params.map((text) => ({ type: "text", text })) }];
+  // Templates with an image header (order_photo) get the picture as a short-lived HTTPS link.
+  if (imageUrl) components.unshift({ type: "header", parameters: [{ type: "image", image: { link: imageUrl } }] });
   // Authentication (OTP) templates carry the code on their copy-code button too.
   if (kind === "otp") components.push({ type: "button", sub_type: "url", index: "0", parameters: [{ type: "text", text: params[0] }] });
   await post(`${w.apiBase}/${encodeURIComponent(w.phoneNumberId)}/messages`, { Authorization: `Bearer ${w.token}` }, {

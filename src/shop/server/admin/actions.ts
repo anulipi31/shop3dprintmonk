@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { SHOP_ROUTE } from "@/shop/config";
 import { slugify } from "@/shop/lib/slug";
-import { ORDER_STATUSES } from "@/shop/lib/order-status";
+import { IN_PRODUCTION, ORDER_STATUSES, shipmentStatusWhenOrderShipped } from "@/shop/lib/order-status";
 import { emailSchema } from "@/shop/lib/validation";
 import { isHttpsUrl, optionalHttpsUrl, optionalStorageUrl } from "@/shop/lib/url";
 import { settingsSchemas, type SettingsSection } from "@/shop/lib/settings-schema";
@@ -18,7 +18,6 @@ import { saveSettings, getSettings } from "../settings";
 import { shiprocket } from "../shipping";
 import { syncByAwbs, syncOrderTracking } from "../shipping/tracking";
 import { formatINR } from "@/shop/lib/money";
-import { shipmentStatusWhenOrderShipped } from "@/shop/lib/order-status";
 import { cashDueOnDelivery } from "@/shop/lib/payment";
 import { adminAction, revalidateStore } from "./action";
 import { deleteOrArchiveProduct, importProductsCsv, saveProduct } from "./products";
@@ -207,12 +206,16 @@ export async function shipmentAction(orderId: string, input: unknown) {
       .parse(input);
     const id = uuid.parse(orderId);
     const o = s.markOrderShipped ? await getOrderById(id) : null;
-    const shipOrder = !!o && ["payment_confirmed", "processing", "ready_for_shipment"].includes(o.status);
+    const shipOrder = !!o && IN_PRODUCTION.includes(o.status);
     // Marking the order shipped means the parcel has left: record the shipment as shipped too,
     // unless the admin picked a later courier status (in transit, out for delivery…).
     const shipment = { ...s, status: shipOrder ? shipmentStatusWhenOrderShipped(s.status) : s.status };
     await upsertShipment(id, shipment, `admin:${admin.fullName}`);
     if (shipOrder) await updateOrderStatus(id, "shipped", `admin:${admin.fullName}`, null);
+    if (shipOrder && shipment.status === "out_for_delivery") {
+      const { notifyOrderUpdate } = await import("../order-updates");
+      await notifyOrderUpdate(id, "order_out_for_delivery");
+    }
     // Delhivery AWBs: pull live tracking straight away (may also advance the order automatically).
     let synced = "";
     if (s.trackingNumber && /delhivery/i.test(s.carrier ?? "") && shopIntegrations.delhivery) {
@@ -434,6 +437,9 @@ export async function moderateReviewAction(id: string, status: "approved" | "rej
       const avg = n ? (all ?? []).reduce((s, r) => s + r.rating, 0) / n : 0;
       await db().from("shop_products").update({ rating_avg: Math.round(avg * 100) / 100, rating_count: n }).eq("id", data.product_id);
     }
+    // Publish / take down review photos and send the photo-review reward (Phase 4).
+    const { afterModeration } = await import("../reviews");
+    await afterModeration(uuid.parse(id));
     revalidateStore();
     revalidateAdmin();
     return { message: `Review ${status}.`, entity: "review", entityId: id };

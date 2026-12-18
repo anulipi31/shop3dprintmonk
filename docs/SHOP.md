@@ -18,7 +18,8 @@ The Shop is a full ecommerce application built into this Next.js project. It is 
 | **Cart** | Server-side cart for guests (cookie) and customers (follows them across devices; guest cart merges at sign-in), quantity updates, save for later, coupon codes, free-shipping progress, GST shown, live stock checks, bulk quantity discounts and uploaded custom prints (§3.10). |
 | **Custom printing & B2B** | Upload-to-buy custom prints priced on the server from the measured model, quote-to-order pay links (`/pay/<secret>`), bulk quantity tiers and "Request bulk quote" (§3.10). All off by default. |
 | **Checkout** | Contact → shipping address → billing / GSTIN → delivery method with dates → payment (Razorpay, COD, or partial COD: part online, rest on delivery) → review. Guest checkout or account, optional account creation, saved addresses, Indian mobile / PIN / GSTIN validation (incl. GSTIN checksum), CGST+SGST vs IGST by place of supply, COD rules (fee, max value, PIN serviceability, no COD for personalised items). |
-| **Orders** | Confirmation page & emails, secret order links for guests, status timeline, shipment tracking links, GST invoice (print / save as PDF / download), retry payment, customer cancellation (with automatic refund), buy again. |
+| **Orders** | Confirmation page & emails, secret order links for guests, status timeline (incl. *Printing*), shipment tracking links, GST invoice (print / save as PDF / download), retry payment, customer cancellation (with automatic refund), buy again. |
+| **After purchase** | WhatsApp order updates (opt-in), photo of the finished item before dispatch, self-service returns and replacements with photos, review requests with photo-review rewards (verified buyers only), opt-in "order again" and occasion reminders (§3.12). All off by default. |
 | **Accounts** | Register, sign in/out, email verification, forgot/reset password, profile, password change (signs out other devices), address book, order history, wishlist, account deletion request. |
 | **Admin** | Separate login with roles (owner/manager/staff; pay links need the `quotes` permission: owner and manager), dashboard with date filters and revenue chart, products (multi-image upload & reordering, variants generator, SKUs, stock, sale prices, dimensions/weight, specs, personalisation builder, GST/HSN, SEO, scheduling, featured/bestseller/new, CSV import/export), categories, collections, banners & homepage sections, orders (search, filters, status workflow, payment confirmation, shipments & tracking, Shiprocket, invoices, refunds, cancellations, notes, CSV export), customers (profile, orders, addresses, notes, suspend, GDPR/DPDP erasure, CSV export), inventory (low/out filters, adjustments, movement history), discounts, reviews moderation, team & activity log, store settings (business/GST, tax, payments, shipping methods & rates, PIN rules, notifications, policies). |
 | **Emails** | Welcome + verification, verification resend, password reset (customer & admin), order confirmation, payment received, payment failed (retry link), shipped (tracking), delivered, cancelled, refund processed, admin new-order alert, low-stock alert. Sent through the site's existing Resend setup. |
@@ -208,7 +209,8 @@ curl -s https://www.3dprintmonk.com/shop/api/cron -H "Authorization: Bearer $CRO
 
 It releases stock from unpaid orders (after checking Razorpay), syncs Delhivery tracking, and cleans up expired sessions,
 tokens, abandoned guest carts and unbought custom-print uploads (§3.10). When switched on (§3.11) it also flags or
-cancels unconfirmed COD orders and sends abandoned-cart reminders. Keep the existing daily `/api/cron/cleanup-uploads` job too.
+cancels unconfirmed COD orders and sends abandoned-cart reminders, and (§3.12) review requests, occasion campaigns
+and "order again" reminders. Keep the existing daily `/api/cron/cleanup-uploads` job too.
 
 ### 3.6 Email
 
@@ -497,6 +499,74 @@ as `var1`, `var2`… in the same order as WhatsApp. SMS is used when WhatsApp is
    reminder email with a code → the link restores the cart with the coupon applied. *Don't send me
    cart reminders* → button → no further reminders to that address.
 
+### 3.12 After purchase (Phase 4)
+
+Everything here is **off by default** and switched on in **Admin → Store settings → After purchase**.
+Run the latest `supabase/shop-schema.sql` first (adds the *Printing* status, `shop_returns*`,
+`shop_reminder_*` tables, review photo columns and the `shop_request_return` / `shop_return_stock`
+functions — all RLS-locked and service-role only). Re-running it is safe.
+
+**Printing status and photo before dispatch.** Orders now go *Processing → Printing → Ready for
+shipment*. Customers can't cancel once printing has started. While an order is in production the admin
+order page has a **Photo before dispatch** card: upload one JPG/PNG/WebP (checked from its bytes, stored
+in the private bucket). The customer sees it on their order page (signed link, 1 hour) and — unless you
+untick *Send it to the customer* — gets it by WhatsApp (image template) or email.
+
+**WhatsApp order updates** (*Send order updates on WhatsApp*). At checkout a tick box *Send me order
+updates on WhatsApp* appears when WhatsApp is configured; it's ticked by default for COD and partial COD
+and off for prepaid. Updates: confirmed, printing, photo, shipped (courier + tracking link), out for
+delivery (from Delhivery scans or a shipment set to *Out for delivery*), delivered. Each needs an approved
+template (`WHATSAPP_TEMPLATE_ORDER_*`, variables listed in `.env.example`). Every send and failure is
+logged on the order history (internal notes). When WhatsApp isn't set up, the template is missing, the
+customer didn't opt in, or the send fails, *printing / photo / out for delivery* go by email; confirmed,
+shipped and delivered always keep their existing emails. "Confirmed" isn't sent when the COD confirmation
+request already went by WhatsApp.
+
+**Returns and replacements** (*Let customers request returns*, window in days, *Offer replacements*).
+On a delivered order (signed-in *My orders* or the guest order link) inside the window the customer taps
+*Return or replace*, picks items and quantities, a reason, optional details and up to 4 photos (shrunk in
+the browser, byte-checked on the server, kept private). Personalised and custom-printed items can only
+come back as damaged, defective, wrong or incomplete, and those reasons need a photo. Quantities are
+checked again under a row lock in `shop_request_return`, so two requests can't claim the same units.
+The team gets an email; requests appear in **Admin → Returns** and on the order page, where staff can
+*Approve / Reject (note required) → Mark received → Refund* (amount pre-filled with what was paid per
+unit; runs the normal refund — Razorpay or recorded manually — and needs the *refunds* permission) or
+*Send replacement* (takes stock for the replacement), optionally *Put the returned items back in stock*,
+then *Close*. Every step is logged on the order history, written to the audit log and emailed to the
+customer.
+
+**Review requests and photo rewards.** With *Send review requests* on, the cron sends one request N days
+after delivery (WhatsApp `review_request` for customers who opted in to updates, otherwise email) with a
+private link `/review/<token>` (only its hash is stored). Only verified buyers can review: through that
+link, or signed in with a paid order of the product (others get "Only customers who bought this product
+can review it"). Reviews can carry up to 3 photos; they stay private until a moderator approves the review,
+then a copy is published under `shop-media/reviews/`. With *Photo review reward* > 0 %, approving a review
+with photos emails the customer a one-use coupon (`THANKS-…`, valid for the set days) once.
+
+**Re-order and occasion reminders** (*Send reminders*). Customers opt in with *Remind me* on their order
+page. **Admin → Reminders** (owners and managers) creates occasion campaigns — subject, message, date,
+"send from N days before", optional coupon code and a button link on the shop — and schedules them; the
+cron sends in batches of 200 to subscribers only, once each. *"Order again" reminder N days after
+delivery* (0 = off) emails subscribers once per order with a link to the order page and its *Buy again*
+button. Every email has an unsubscribe link (`/reminders/unsubscribe/<token>`, a page with a button so
+mail scanners can't unsubscribe anyone); unsubscribed addresses and addresses that left the newsletter
+are never emailed.
+
+**Manual test (staging):**
+1. Store settings → After purchase: turn everything on (window 7 days, review after 1 day, photo reward
+   10 %, "order again" after 1 day).
+2. Place a COD order → the WhatsApp box is ticked. Admin: *Processing → Printing* → order history shows
+   *Email update "Printing" sent* (or WhatsApp). Upload a photo → the customer order page shows *Your
+   finished item*. Mark shipped → delivered.
+3. On the customer order page: *Return or replace* → pick 1 item, *Arrived damaged*, add a photo → *Request
+   RT-… sent*. Admin → Returns → open → *Approve* → *Mark received* (tick restock) → *Refund* → the
+   customer gets an email at each step and the order history lists each step.
+4. Set the order's `delivered_at` back 2 days in Supabase and run the cron → review request email → open
+   the link → review with a photo → Admin → Reviews → *Approve* → the photo shows on the product page and
+   a `THANKS-…` code is emailed. A signed-in customer who never bought the product can't review it.
+5. Order page → *Remind me*. Admin → Reminders → new campaign dated within 7 days → *Schedule* → run the
+   cron → email with an unsubscribe link → *Stop reminders* → the next campaign skips that address.
+
 ## 4. Environment variables (shop)
 
 All documented in `.env.example`. ★ = secret.
@@ -515,6 +585,7 @@ All documented in `.env.example`. ★ = secret.
 | `SHIPROCKET_EMAIL` / `SHIPROCKET_PASSWORD` ★ / `SHIPROCKET_PICKUP_LOCATION` / `SHIPROCKET_PICKUP_PINCODE` | optional | Shiprocket API user |
 | `WHATSAPP_ACCESS_TOKEN` ★ / `WHATSAPP_PHONE_NUMBER_ID` / `WHATSAPP_API_BASE` / `WHATSAPP_TEMPLATE_LANGUAGE` | optional | WhatsApp Cloud API (COD confirmation, one-time codes, cart reminders) |
 | `WHATSAPP_TEMPLATE_COD_CONFIRM` / `WHATSAPP_TEMPLATE_OTP` / `WHATSAPP_TEMPLATE_CART_REMINDER` | optional | Approved template names (empty = don't use WhatsApp for it) |
+| `WHATSAPP_TEMPLATE_ORDER_CONFIRMED` / `_ORDER_PRINTING` / `_ORDER_PHOTO` / `_ORDER_SHIPPED` / `_ORDER_OUT_FOR_DELIVERY` / `_ORDER_DELIVERED` / `_REVIEW_REQUEST` | optional | Phase 4 WhatsApp order updates and review requests (see §3.12); empty = email instead |
 | `WHATSAPP_APP_SECRET` ★ / `WHATSAPP_VERIFY_TOKEN` ★ | optional | Incoming YES/NO replies webhook (signature + verify token) |
 | `MSG91_AUTH_KEY` ★ / `MSG91_API_BASE` / `MSG91_TEMPLATE_COD_CONFIRM` / `MSG91_TEMPLATE_OTP` | optional | SMS fallback (Flow templates) |
 | `PINCODE_LOOKUP_URL` | optional | PIN → city lookup URL with `{pin}`; state works offline without it |

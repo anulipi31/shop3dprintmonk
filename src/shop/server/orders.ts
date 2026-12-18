@@ -44,6 +44,13 @@ export type OrderRow = {
   cod_confirm_flagged_at?: string | null;
   /** Discount for paying online (included in discount_total). */
   prepaid_discount?: number;
+  /** Phase 4: WhatsApp order updates opt-in, photo of the finished item, review/reminder bookkeeping. */
+  whatsapp_updates?: boolean;
+  printing_photo_path?: string | null;
+  printing_photo_at?: string | null;
+  delivered_at?: string | null;
+  review_request_sent_at?: string | null;
+  reorder_reminder_sent_at?: string | null;
   shipping_address: notify.EmailOrder["shipping_address"]; billing_address: notify.EmailOrder["shipping_address"];
   gstin: string | null; business_name: string | null; shipping_method: string; shipping_method_label: string | null;
   estimated_delivery_from: string | null; estimated_delivery_to: string | null;
@@ -133,6 +140,9 @@ async function afterConfirmed(o: OrderRow, paid: boolean) {
     const { startCodConfirmation } = await import("./cod-confirm");
     await startCodConfirmation(o.id).catch((e) => console.error("[shop] COD confirmation failed:", e));
   }
+  // WhatsApp "order confirmed" (skipped when the COD confirmation request just went by WhatsApp).
+  const { notifyOrderUpdate } = await import("./order-updates");
+  await notifyOrderUpdate(o.id, "order_confirmed");
 }
 
 export async function confirmCodOrder(orderId: string) {
@@ -223,6 +233,8 @@ export async function updateOrderStatus(orderId: string, next: OrderStatus, acto
     patch.payment_status = "paid";
     patch.paid_at = new Date().toISOString();
   }
+  // Starts the return window and the review / "order again" timers.
+  if (next === "delivered") patch.delivered_at = new Date().toISOString();
   // Conditional on the status we read: if a second click / courier sync already moved the order,
   // nothing is updated and we stop here — no second history entry, invoice or email.
   const upd = must(await db().from("shop_orders").update(patch).eq("id", orderId).eq("status", o.status).select("id"), "update status");
@@ -257,6 +269,10 @@ export async function updateOrderStatus(orderId: string, next: OrderStatus, acto
     await step("shipped email", () => notify.sendOrderShipped(toEmailOrder(fresh), { carrier: last?.carrier ?? null, tracking_number: last?.tracking_number ?? null, tracking_url: last?.tracking_url ?? null }));
   if (next === "delivered") await step("delivered email", () => notify.sendOrderDelivered(toEmailOrder(fresh)));
   if (next === "payment_confirmed" && o.status === "pending_payment") await afterConfirmed(fresh, true);
+  if (next === "printing" || next === "shipped" || next === "delivered") {
+    const { notifyOrderUpdate } = await import("./order-updates");
+    await notifyOrderUpdate(fresh, next === "printing" ? "order_printing" : next === "shipped" ? "order_shipped" : "order_delivered");
+  }
   return fresh;
 }
 
@@ -349,8 +365,18 @@ export async function upsertShipment(orderId: string, s: { id?: string | null; c
     ...(s.status === "shipped" || s.status === "in_transit" ? { shipped_at: new Date().toISOString() } : {}),
     ...(s.status === "delivered" ? { delivered_at: new Date().toISOString() } : {}),
   };
+  const before = s.id ? (await db().from("shop_shipments").select("status").eq("id", s.id).eq("order_id", orderId).maybeSingle()).data?.status : null;
   if (s.id) must(await db().from("shop_shipments").update(row).eq("id", s.id).eq("order_id", orderId), "update shipment");
   else must(await db().from("shop_shipments").insert(row), "add shipment");
+  // "Out for delivery" goes to the customer once the order itself is shipped (when the admin ships the
+  // order in the same step, shipmentAction sends it right after the "shipped" update).
+  if (s.status === "out_for_delivery" && before !== "out_for_delivery") {
+    const { data: o } = await db().from("shop_orders").select("status").eq("id", orderId).maybeSingle();
+    if (o?.status === "shipped") {
+      const { notifyOrderUpdate } = await import("./order-updates");
+      await notifyOrderUpdate(orderId, "order_out_for_delivery");
+    }
+  }
   await addEvent(orderId, { note: `Shipment ${s.id ? "updated" : "added"}: ${[s.carrier, s.trackingNumber, s.status].filter(Boolean).join(" · ")}`, actor, visible: false });
 }
 

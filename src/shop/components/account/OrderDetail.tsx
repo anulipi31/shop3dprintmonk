@@ -6,6 +6,13 @@ import { formatINR } from "@/shop/lib/money";
 import { cashDueOnDelivery, onlineAmountDue } from "@/shop/lib/payment";
 import { customerCanCancel, ORDER_STATUS_LABEL, PAYMENT_STATUS_LABEL, paymentStatusLabel, statusTone, trackingStepLabel, TRACKING_STEPS } from "@/shop/lib/order-status";
 import type { OrderRow } from "@/shop/server/orders";
+import { RETURN_STATUS_LABEL, returnReasonLabel } from "@/shop/lib/after-sales";
+import { photoUrl } from "@/shop/server/photos";
+import { returnContext, returnPhotoUrls } from "@/shop/server/returns";
+import { ReturnRequest } from "./ReturnRequest";
+import { ReminderOptIn } from "./ReminderActions";
+import { isSubscribed } from "@/shop/server/reminders";
+import { getSettings } from "@/shop/server/settings";
 import { publicShipments } from "@/shop/server/shipping/public";
 import { Badge, Notice, ProductPlaceholder, type Tone } from "../ui";
 import { CodConfirmButton } from "../checkout/CodConfirmButton";
@@ -16,12 +23,19 @@ const toneFor = (s: string): Tone => statusTone(s) as Tone;
 const dt = (s: string) => new Date(s).toLocaleString("en-IN", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" });
 
 /** Order confirmation / tracking view for customers. `accessKey` is passed only to guests using the secret link. */
-export function OrderDetail({ order: o, accessKey, justPlaced }: { order: OrderRow; accessKey: string | null; justPlaced?: boolean }) {
+export async function OrderDetail({ order: o, accessKey, justPlaced, extra }: { order: OrderRow; accessKey: string | null; justPlaced?: boolean; extra?: React.ReactNode }) {
   const keyQ = accessKey ? `?key=${encodeURIComponent(accessKey)}` : "";
   const stepIndex = TRACKING_STEPS.indexOf(o.status === "pending_payment" ? "payment_confirmed" : o.status);
   const reached = (i: number) => stepIndex >= 0 && i <= stepIndex && o.status !== "pending_payment";
   const tracked = publicShipments(o.shipments.filter((s) => s.tracking_number || s.status !== "pending"));
   const a = o.shipping_address;
+  // Phase 4: photo of the finished item (private, signed for an hour) and returns.
+  const [finished, returns, settings] = await Promise.all([photoUrl(o.printing_photo_path), returnContext(o), getSettings()]);
+  const showReminders = settings.afterSales.remindersEnabled && !["pending_payment", "cancelled", "refunded"].includes(o.status);
+  const subscribed = showReminders ? await isSubscribed(o.email) : false;
+  const returnPhotos = returns.returns.some((r) => r.photos.length) ? await returnPhotoUrls(returns.returns) : {};
+  const itemName = (id: string) => o.items.find((i) => i.id === id)?.product_name ?? "Item";
+  const dateOnly = (d: Date) => d.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" });
 
   return (
     <div className="space-y-8">
@@ -61,7 +75,7 @@ export function OrderDetail({ order: o, accessKey, justPlaced }: { order: OrderR
 
       {!["cancelled", "refunded"].includes(o.status) && (
         <section className="card p-6" aria-label="Order progress">
-          <ol className="grid grid-cols-5 gap-2">
+          <ol className="grid grid-cols-3 gap-x-2 gap-y-4 sm:grid-cols-6">
             {TRACKING_STEPS.map((s, i) => (
               <li key={s} className="flex flex-col items-center text-center">
                 <span className={`inline-flex h-9 w-9 items-center justify-center rounded-full ${reached(i) ? "bg-accent text-ink-950" : "bg-paper-2 text-ink-400"}`}>{reached(i) ? <Check className="h-4 w-4" /> : i + 1}</span>
@@ -76,6 +90,55 @@ export function OrderDetail({ order: o, accessKey, justPlaced }: { order: OrderR
       )}
 
       {tracked.length > 0 && <TrackingPanel initial={tracked} orderNumber={o.order_number} accessKey={accessKey} />}
+
+      {finished && (
+        <section className="card p-5" aria-label="Your finished item">
+          <h2 className="font-bold">Your finished item</h2>
+          <p className="mt-1 text-sm text-muted">Printed and checked before packing{o.printing_photo_at ? ` · ${dt(o.printing_photo_at)}` : ""}.</p>
+          {/* Short-lived private link: plain img on purpose (not cached by the image optimiser). */}
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={finished} alt="Photo of your finished item before dispatch" className="mt-3 max-h-96 w-full rounded-xl border border-line object-contain sm:w-auto" />
+        </section>
+      )}
+
+      {(returns.returns.length > 0 || (returns.enabled && returns.eligibility.ok)) && (
+        <section className="card space-y-4 p-5" aria-label="Returns and replacements">
+          <h2 className="font-bold">Returns and replacements</h2>
+          {returns.returns.map((r) => (
+            <div key={r.id} className="rounded-xl border border-line p-4 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="font-semibold">{r.type === "replacement" ? "Replacement" : "Return"} {r.return_number}</p>
+                <Badge tone={r.status === "rejected" ? "danger" : ["refunded", "replaced", "closed"].includes(r.status) ? "success" : "warning"}>{RETURN_STATUS_LABEL[r.status]}</Badge>
+              </div>
+              <p className="mt-1 text-muted">{returnReasonLabel(r.reason)} · {r.items.map((i) => `${itemName(i.order_item_id)} × ${i.quantity}`).join(", ")}</p>
+              {r.refund_amount != null && <p className="mt-1">Refund: <strong>{formatINR(r.refund_amount)}</strong></p>}
+              {r.admin_note && <p className="mt-1"><strong>From us:</strong> {r.admin_note}</p>}
+              {r.photos.length > 0 && (
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {r.photos.map((p) => returnPhotos[p.storage_path] && (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img key={p.id} src={returnPhotos[p.storage_path]} alt="Your photo" className="h-16 w-16 rounded-lg border border-line object-cover" />
+                  ))}
+                </div>
+              )}
+            </div>
+          ))}
+          {returns.enabled && returns.eligibility.ok && (
+            <ReturnRequest
+              orderNumber={o.order_number}
+              accessKey={accessKey}
+              replacements={returns.replacements}
+              until={dateOnly(returns.eligibility.until)}
+              items={returns.eligibility.items.map((e) => {
+                const it = o.items.find((i) => i.id === e.id)!;
+                return { id: e.id, name: it.product_name, variant: it.variant_title, available: e.available, personalised: e.personalised };
+              })}
+            />
+          )}
+        </section>
+      )}
+      {showReminders && <section className="card p-5" aria-label="Reminders"><ReminderOptIn orderNumber={o.order_number} accessKey={accessKey} subscribed={subscribed} /></section>}
+      {extra}
 
       <div className="grid gap-8 lg:grid-cols-[1fr_360px]">
         <section className="card px-5" aria-label="Items">

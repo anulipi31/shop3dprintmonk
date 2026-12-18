@@ -1449,6 +1449,215 @@ begin
   return 'wrong';
 end $$;
 
+-- ── Phase 4: after purchase — safe to re-run ───────────────────────────────
+-- New order status "Printing" between Processing and Ready for shipment.
+-- (Postgres can't use a new enum value in the same transaction, so nothing below refers to it.)
+alter type public.shop_order_status add value if not exists 'printing' before 'ready_for_shipment';
+
+-- WhatsApp order updates (checkout opt-in), photo of the finished item, delivery time
+-- (starts the return window and the review / "order again" timers) and one-off sends.
+alter table public.shop_orders add column if not exists whatsapp_updates boolean not null default false;
+alter table public.shop_orders add column if not exists printing_photo_path text;
+alter table public.shop_orders add column if not exists printing_photo_at timestamptz;
+alter table public.shop_orders add column if not exists delivered_at timestamptz;
+alter table public.shop_orders add column if not exists review_token_hash text;
+alter table public.shop_orders add column if not exists review_request_sent_at timestamptz;
+alter table public.shop_orders add column if not exists reorder_reminder_sent_at timestamptz;
+create unique index if not exists shop_orders_review_token_idx on public.shop_orders (review_token_hash) where review_token_hash is not null;
+create index if not exists shop_orders_delivered_idx on public.shop_orders (delivered_at) where delivered_at is not null;
+-- Orders delivered before this version: take the time of their "Delivered" history entry.
+update public.shop_orders o
+   set delivered_at = coalesce(
+     (select max(e.created_at) from public.shop_order_events e where e.order_id = o.id and e.status = 'delivered'),
+     (select max(s.delivered_at) from public.shop_shipments s where s.order_id = o.id),
+     o.updated_at)
+ where o.status = 'delivered' and o.delivered_at is null;
+
+-- Stock movements caused by returns (restock) and replacements (a new unit goes out).
+do $$ begin
+  alter table public.shop_inventory_movements drop constraint if exists shop_inventory_movements_reason_check;
+  alter table public.shop_inventory_movements add constraint shop_inventory_movements_reason_check
+    check (reason in ('order', 'cancellation', 'refund', 'payment_expired', 'adjustment', 'restock', 'import', 'initial', 'return', 'replacement'));
+end $$;
+
+-- Self-service returns and replacements.
+create table if not exists public.shop_returns (
+  id                  uuid primary key default gen_random_uuid(),
+  return_number       text not null unique,
+  order_id            uuid not null references public.shop_orders (id) on delete cascade,
+  customer_id         uuid references public.shop_customers (id) on delete set null,
+  type                text not null check (type in ('return', 'replacement')),
+  status              text not null default 'requested' check (status in ('requested', 'approved', 'rejected', 'received', 'refunded', 'replaced', 'closed')),
+  reason              text not null,
+  details             text check (char_length(details) <= 2000),
+  admin_note          text check (char_length(admin_note) <= 1000),
+  refund_amount       numeric(12, 2) check (refund_amount is null or refund_amount >= 0),
+  restocked_at        timestamptz,
+  replacement_sent_at timestamptz,
+  decided_at          timestamptz,
+  closed_at           timestamptz,
+  created_at          timestamptz not null default now(),
+  updated_at          timestamptz not null default now()
+);
+create index if not exists shop_returns_order_idx on public.shop_returns (order_id, created_at desc);
+create index if not exists shop_returns_status_idx on public.shop_returns (status, created_at desc);
+
+create table if not exists public.shop_return_items (
+  return_id      uuid not null references public.shop_returns (id) on delete cascade,
+  order_item_id  uuid not null references public.shop_order_items (id) on delete cascade,
+  quantity       integer not null check (quantity > 0),
+  primary key (return_id, order_item_id)
+);
+
+create table if not exists public.shop_return_photos (
+  id            uuid primary key default gen_random_uuid(),
+  return_id     uuid not null references public.shop_returns (id) on delete cascade,
+  storage_path  text not null,
+  created_at    timestamptz not null default now()
+);
+create index if not exists shop_return_photos_return_idx on public.shop_return_photos (return_id);
+
+drop trigger if exists shop_returns_updated_at on public.shop_returns;
+create trigger shop_returns_updated_at before update on public.shop_returns for each row execute function public.shop_touch_updated_at();
+
+-- Reviews: linked to the order they came from (verified buyers only), with optional photos
+-- and the one-time reward coupon for photo reviews.
+alter table public.shop_reviews add column if not exists order_id uuid references public.shop_orders (id) on delete set null;
+alter table public.shop_reviews add column if not exists photo_paths text[] not null default '{}';
+alter table public.shop_reviews add column if not exists photo_urls text[] not null default '{}';
+alter table public.shop_reviews add column if not exists reward_coupon text;
+alter table public.shop_reviews add column if not exists rewarded_at timestamptz;
+create unique index if not exists shop_reviews_one_per_order on public.shop_reviews (product_id, order_id) where order_id is not null;
+
+-- Re-order and occasion reminders (opt-in; every email carries an unsubscribe link).
+create table if not exists public.shop_reminder_subscribers (
+  id               uuid primary key default gen_random_uuid(),
+  email            text not null,
+  name             text,
+  customer_id      uuid references public.shop_customers (id) on delete set null,
+  -- Random, only good for unsubscribing; kept as-is so every past email's link keeps working.
+  unsubscribe_token text not null unique,
+  source           text,
+  subscribed_at    timestamptz not null default now(),
+  unsubscribed_at  timestamptz,
+  last_sent_at     timestamptz
+);
+create unique index if not exists shop_reminder_subscribers_email_idx on public.shop_reminder_subscribers (lower(email));
+
+create table if not exists public.shop_reminder_campaigns (
+  id            uuid primary key default gen_random_uuid(),
+  name          text not null check (char_length(name) between 1 and 120),
+  subject       text not null check (char_length(subject) between 1 and 150),
+  message       text not null check (char_length(message) between 1 and 2000),
+  occasion_date date not null,
+  days_before   integer not null default 7 check (days_before between 0 and 60),
+  coupon_code   text,
+  link_path     text not null default '/' check (link_path ~ '^/[A-Za-z0-9/_?=&.-]*$'),
+  status        text not null default 'draft' check (status in ('draft', 'scheduled', 'sending', 'sent', 'cancelled')),
+  sent_count    integer not null default 0,
+  sent_at       timestamptz,
+  created_at    timestamptz not null default now(),
+  updated_at    timestamptz not null default now()
+);
+create index if not exists shop_reminder_campaigns_due_idx on public.shop_reminder_campaigns (occasion_date) where status in ('scheduled', 'sending');
+drop trigger if exists shop_reminder_campaigns_updated_at on public.shop_reminder_campaigns;
+create trigger shop_reminder_campaigns_updated_at before update on public.shop_reminder_campaigns for each row execute function public.shop_touch_updated_at();
+
+create table if not exists public.shop_reminder_sends (
+  campaign_id    uuid not null references public.shop_reminder_campaigns (id) on delete cascade,
+  subscriber_id  uuid not null references public.shop_reminder_subscribers (id) on delete cascade,
+  sent_at        timestamptz not null default now(),
+  primary key (campaign_id, subscriber_id)
+);
+
+do $$
+declare t text;
+begin
+  foreach t in array array['shop_returns', 'shop_return_items', 'shop_return_photos', 'shop_reminder_subscribers', 'shop_reminder_campaigns', 'shop_reminder_sends'] loop
+    execute format('alter table public.%I enable row level security', t);
+  end loop;
+end $$;
+
+-- Create a return/replacement request atomically. Locks the order so two requests can't
+-- claim the same units; checks the order is delivered and each quantity is still free.
+-- p_items: [{"order_item_id": uuid, "quantity": int}]. Returns {"id", "return_number"}.
+-- The return window and the personalised-item rule are checked by the server before this.
+create or replace function public.shop_request_return(p_order_id uuid, p_return jsonb, p_items jsonb)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_order  record;
+  v_item   jsonb;
+  v_qty    integer;
+  v_bought integer;
+  v_taken  integer;
+  v_id     uuid;
+  v_number text := p_return->>'return_number';
+begin
+  select * into v_order from shop_orders where id = p_order_id for update;
+  if not found then raise exception 'SHOP_RETURN_ORDER'; end if;
+  if v_order.status::text <> 'delivered' then raise exception 'SHOP_RETURN_NOT_DELIVERED'; end if;
+  if jsonb_typeof(p_items) <> 'array' or jsonb_array_length(p_items) = 0 then raise exception 'SHOP_RETURN_ITEMS'; end if;
+  if coalesce(p_return->>'type', '') not in ('return', 'replacement') then raise exception 'SHOP_RETURN_TYPE'; end if;
+
+  for v_item in select value from jsonb_array_elements(p_items) loop
+    v_qty := (v_item->>'quantity')::integer;
+    select quantity into v_bought from shop_order_items where id = (v_item->>'order_item_id')::uuid and order_id = p_order_id;
+    if not found or v_qty is null or v_qty < 1 then raise exception 'SHOP_RETURN_ITEMS'; end if;
+    select coalesce(sum(ri.quantity), 0) into v_taken
+      from shop_return_items ri join shop_returns r on r.id = ri.return_id
+     where ri.order_item_id = (v_item->>'order_item_id')::uuid and r.status <> 'rejected';
+    if v_taken + v_qty > v_bought then raise exception 'SHOP_RETURN_QUANTITY'; end if;
+  end loop;
+
+  insert into shop_returns (return_number, order_id, customer_id, type, reason, details)
+  values (v_number, p_order_id, v_order.customer_id, p_return->>'type', p_return->>'reason', nullif(p_return->>'details', ''))
+  returning id into v_id;
+  insert into shop_return_items (return_id, order_item_id, quantity)
+  select v_id, (value->>'order_item_id')::uuid, (value->>'quantity')::integer from jsonb_array_elements(p_items);
+  return jsonb_build_object('id', v_id, 'return_number', v_number);
+end $$;
+
+-- Stock for a return: 'restock' puts the returned units back on sale, 'replace' takes the
+-- replacement units out. Each happens at most once per return; untracked variants are skipped.
+create or replace function public.shop_return_stock(p_return_id uuid, p_action text, p_admin_id uuid default null)
+returns boolean
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_ret   record;
+  v_item  record;
+  v_stock integer;
+  v_delta integer;
+begin
+  if p_action not in ('restock', 'replace') then raise exception 'SHOP_RETURN_ACTION'; end if;
+  select r.*, o.order_number into v_ret from shop_returns r join shop_orders o on o.id = r.order_id where r.id = p_return_id for update of r;
+  if not found then return false; end if;
+  if p_action = 'restock' and v_ret.restocked_at is not null then return false; end if;
+  if p_action = 'replace' and v_ret.replacement_sent_at is not null then return false; end if;
+
+  for v_item in
+    select oi.variant_id, ri.quantity from shop_return_items ri join shop_order_items oi on oi.id = ri.order_item_id
+     where ri.return_id = p_return_id and oi.variant_id is not null order by oi.variant_id
+  loop
+    v_delta := case when p_action = 'restock' then v_item.quantity else -v_item.quantity end;
+    update shop_variants set stock = greatest(stock + v_delta, 0) where id = v_item.variant_id and track_inventory returning stock into v_stock;
+    if found then
+      insert into shop_inventory_movements (variant_id, delta, stock_after, reason, order_id, admin_id, note)
+      values (v_item.variant_id, v_delta, v_stock, case when p_action = 'restock' then 'return' else 'replacement' end, v_ret.order_id, p_admin_id, v_ret.return_number);
+    end if;
+  end loop;
+
+  if p_action = 'restock' then update shop_returns set restocked_at = now() where id = p_return_id;
+  else update shop_returns set replacement_sent_at = now() where id = p_return_id; end if;
+  return true;
+end $$;
+
 -- ── Lock down shop functions (keep this block LAST) ─────────────────────────
 -- Every shop_* function is server-only: the Next.js server calls them with the
 -- service-role key. Revoke EXECUTE from PUBLIC, anon and authenticated for every

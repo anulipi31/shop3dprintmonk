@@ -1,4 +1,5 @@
 import "server-only";
+import { whatsappUpdatesDefault } from "@/shop/lib/after-sales";
 import { generateReference } from "@/lib/reference";
 import { hashIp } from "@/lib/rate-limit";
 import { shopHref } from "@/shop/config";
@@ -208,6 +209,12 @@ export async function placeOrder(input: CheckoutInput, ip: string): Promise<Plac
   }
   if (!placed) throw new ShopError("We couldn't place your order. Please try again.", 500);
   if (placed.duplicate) return resumePayment(placed.id);
+  // WhatsApp order updates (Phase 4): the checkout tick box, on by default for cash on delivery.
+  // A preference only, so it is saved next to the order rather than inside the stock/price transaction.
+  const wantsWhatsApp = input.whatsappUpdates ?? whatsappUpdatesDefault(input.paymentMethod);
+  if (wantsWhatsApp && settings.afterSales.whatsappOrderUpdates)
+    await db().from("shop_orders").update({ whatsapp_updates: true }).eq("id", placed.id)
+      .then(({ error }) => { if (error) console.error("[shop] save WhatsApp opt-in failed:", error.message); });
   if (t.bundles.length) {
     // Internal note so the team can see where the discount came from.
     await db().from("shop_order_events").insert({

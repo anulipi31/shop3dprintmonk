@@ -1,5 +1,6 @@
 "use client";
 
+import { whatsappUpdatesDefault } from "@/shop/lib/after-sales";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -32,8 +33,8 @@ type Quote = {
   upiFirst: boolean;
 };
 /** Store features the checkout page switches on (all off by default). */
-export type CheckoutFeatures = { pinAutofill: boolean; otp: { enabled: boolean; phone: boolean }; cartReminders: boolean; whatsappReminder: boolean };
-const NO_FEATURES: CheckoutFeatures = { pinAutofill: false, otp: { enabled: false, phone: false }, cartReminders: false, whatsappReminder: false };
+export type CheckoutFeatures = { pinAutofill: boolean; otp: { enabled: boolean; phone: boolean }; cartReminders: boolean; whatsappReminder: boolean; whatsappUpdates?: boolean };
+const NO_FEATURES: CheckoutFeatures = { pinAutofill: false, otp: { enabled: false, phone: false }, cartReminders: false, whatsappReminder: false, whatsappUpdates: false };
 type PlaceResult = { orderNumber: string; accessKey: string; redirect: string; payment: Parameters<typeof payWithRazorpay>[0] | null };
 
 const eta = (from: string, to: string) => formatDeliveryRange(from, to);
@@ -58,6 +59,9 @@ export function CheckoutForm({ customer, addresses, gstEnabled, codFee, features
   const [password, setPassword] = useState("");
   const [optIn, setOptIn] = useState(false);
   const [waOptIn, setWaOptIn] = useState(false);
+  // WhatsApp order updates: null = the default for the payment method (on for cash on delivery).
+  const [waUpdates, setWaUpdates] = useState<boolean | null>(null);
+  const waUpdatesOn = waUpdates ?? whatsappUpdatesDefault(payment);
   const [showOtp, setShowOtp] = useState(false);
   const [terms, setTerms] = useState(false);
   const [quote, setQuote] = useState<Quote | null>(null);
@@ -130,9 +134,10 @@ export function CheckoutForm({ customer, addresses, gstEnabled, codFee, features
       createAccount: !customer && createAccount,
       password: !customer && createAccount ? password : null,
       marketingOptIn: optIn,
+      whatsappUpdates: features.whatsappUpdates ? waUpdatesOn : false,
       acceptTerms: terms,
     }),
-    [idemKey, contact, ship, billSame, bill, wantGst, gstin, businessName, method, payment, cart?.couponCode, notes, customer, createAccount, password, optIn, terms],
+    [idemKey, contact, ship, billSame, bill, wantGst, gstin, businessName, method, payment, cart?.couponCode, notes, customer, createAccount, password, optIn, terms, features.whatsappUpdates, waUpdatesOn],
   );
 
   async function pay(result: PlaceResult) {
@@ -355,6 +360,12 @@ export function CheckoutForm({ customer, addresses, gstEnabled, codFee, features
                 </label>
               )}
             </div>
+          )}
+          {features.whatsappUpdates && (
+            <label className="mt-5 flex cursor-pointer items-start gap-3 text-sm">
+              <input type="checkbox" className="mt-0.5 h-5 w-5 shrink-0 accent-[var(--color-accent-ink)]" checked={waUpdatesOn} onChange={(e) => setWaUpdates(e.target.checked)} />
+              <span>Send me order updates on WhatsApp <span className="text-muted">(confirmed, printing, shipped, out for delivery, delivered)</span></span>
+            </label>
           )}
           <div className="mt-5">
             <label htmlFor="notes" className="field-label">Order notes <span className="font-normal text-muted">(optional)</span></label>
