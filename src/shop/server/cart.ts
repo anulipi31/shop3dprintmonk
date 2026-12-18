@@ -16,6 +16,12 @@ import { db, must, ShopError, shopConfigured } from "./db";
 import { onlinePaymentsAvailable, shopEnv } from "./env";
 import { getSettings } from "./settings";
 import { findMethod } from "./shipping";
+import type { AddressLike } from "@/shop/lib/marketing";
+import { loyaltyRules, pointsBalance } from "./loyalty";
+import { quoteReferral, type ReferralQuote } from "./referrals";
+
+/** Checkout-only inputs (Phase 5): points, gift wrap and what the referral checks need. */
+export type CheckoutExtras = { redeemPoints?: boolean; giftWrap?: boolean; phone?: string | null; address?: AddressLike | null; ipHash?: string | null };
 
 /**
  * Server-side carts. Guests are identified by a random httpOnly cookie (only its
@@ -109,6 +115,10 @@ export type CartView = {
   shippingMethodId: string;
   /** The cart has personalised items or custom prints (prepaid only) but online payments are unavailable. */
   personalisedBlocked: boolean;
+  /** Checkout only (Phase 5): the signed-in customer's points balance (null = loyalty off / guest). */
+  loyaltyBalance: number | null;
+  /** Checkout only (Phase 5): referral discount status from the referral link cookie. */
+  referral: ReferralQuote;
 };
 
 /** Lead time for custom prints (days before dispatch, on top of the store's processing days). */
@@ -193,7 +203,7 @@ export async function loadCartLines(ownerKey: string) {
  * The cart with fully computed totals. Coupon, shipping method, destination state
  * and payment method can be supplied by checkout; defaults are used for the cart page.
  */
-export async function getCartView(opts: { ownerKey?: string | null; shippingMethod?: string; state?: string; paymentMethod?: PaymentMethod | null; email?: string | null; couponCode?: string | null } = {}): Promise<CartView> {
+export async function getCartView(opts: { ownerKey?: string | null; shippingMethod?: string; state?: string; paymentMethod?: PaymentMethod | null; email?: string | null; couponCode?: string | null; checkout?: CheckoutExtras } = {}): Promise<CartView> {
   const settings = await getSettings();
   const ownerKey = opts.ownerKey !== undefined ? opts.ownerKey : shopConfigured() ? await getOwnerKey(false) : null;
   const loaded = ownerKey ? await loadCartLines(ownerKey) : { id: null, couponCode: null, lines: [] as CartLineInternal[] };
@@ -211,6 +221,22 @@ export async function getCartView(opts: { ownerKey?: string | null; shippingMeth
     else couponError = r.error;
   }
   const method = findMethod(settings, opts.shippingMethod);
+  // Phase 5 (checkout only): loyalty points, the referral discount and gift wrap.
+  const m = settings.marketing;
+  const co = opts.checkout;
+  const shopper = co && (m.loyaltyEnabled || m.referralsEnabled) ? await getCustomer() : null;
+  const loyaltyBalance = co && m.loyaltyEnabled && shopper ? await pointsBalance(shopper.id) : null;
+  const referral: ReferralQuote = co && m.referralsEnabled && priced.length
+    ? await quoteReferral({
+        itemsValue: round2(priced.reduce((s, l) => s + l.unitPrice * l.quantity, 0)),
+        customerId: shopper?.id ?? null,
+        email: opts.email ?? shopper?.email ?? null,
+        phone: co.phone ?? shopper?.phone ?? null,
+        address: co.address ?? null,
+        ownerKey,
+        ipHash: co.ipHash ?? null,
+      }).catch((e) => (console.error("[shop] referral check failed:", e), { status: "none" as const }))
+    : { status: "none" };
   const bundles = settings.storefront.bundlesEnabled ? await bundlesForVariants(priced.map((l) => l.variantId).filter(Boolean)).catch((e) => (console.error("[shop] bundles load failed:", e), [])) : [];
   const totals = computeTotals({
     lines: priced.map((l) => ({
@@ -228,6 +254,10 @@ export async function getCartView(opts: { ownerKey?: string | null; shippingMeth
     shippingGstRate: settings.tax.shippingGstRate,
     storeStateCode: stateCode(settings.store.state),
     destinationStateCode: opts.state ? stateCode(opts.state) : null,
+    referral: referral.status === "ok" ? { code: referral.code, amount: referral.amount } : null,
+    referralStacksWithCoupons: m.referralStacksWithCoupons,
+    loyalty: loyaltyBalance != null ? { balance: loyaltyBalance, ...loyaltyRules(m), redeem: !!co?.redeemPoints } : null,
+    giftWrapFee: co?.giftWrap && m.giftWrapEnabled ? m.giftWrapPrice : 0,
   });
   const bulkByLine = new Map(totals.lines.map((l) => [l.key, l.bulkPercent]));
   for (const l of active) l.bulkPercent = bulkByLine.get(l.id) ?? 0;
@@ -244,6 +274,8 @@ export async function getCartView(opts: { ownerKey?: string | null; shippingMeth
     hasIssues: active.some((l) => !!l.issue),
     shippingMethodId: method.id,
     personalisedBlocked: active.some((l) => l.prepaidOnly) && !onlinePaymentsAvailable(settings),
+    loyaltyBalance,
+    referral,
   };
 }
 

@@ -8,7 +8,10 @@ import { advanceSplit, onlineAmountDue, type PaymentMethod } from "@/shop/lib/pa
 import type { CheckoutInput } from "@/shop/lib/validation";
 import { getCustomer, registerCustomer, startCustomerSession } from "./auth/customer";
 import { randomToken, sha256 } from "./auth/crypto";
-import { getCartView, getOwnerKey, prepaidRule, type CartView } from "./cart";
+import { getCartView, getOwnerKey, prepaidRule, type CartView, type CheckoutExtras } from "./cart";
+import { cleanGiftMessage, giftMessageTooLong } from "@/shop/lib/marketing";
+import { cookies } from "next/headers";
+import { REFERRAL_COOKIE } from "@/shop/cookies";
 import { db, must, ShopError } from "./db";
 import { onlinePaymentsAvailable, shopEnv, shopIntegrations } from "./env";
 import { sendWelcomeVerification } from "./notifications";
@@ -17,12 +20,26 @@ import * as razorpay from "./payments/razorpay";
 import { getSettings } from "./settings";
 import { checkPincode, deliveryEstimate, findMethod } from "./shipping";
 
-export type CheckoutQuoteInput = { shippingMethod?: string; state?: string; pincode?: string; paymentMethod?: PaymentMethod | null; couponCode?: string | null; email?: string | null };
+export type CheckoutQuoteInput = {
+  shippingMethod?: string; state?: string; pincode?: string; paymentMethod?: PaymentMethod | null; couponCode?: string | null; email?: string | null;
+  /** Phase 5: points, gift wrap and the details the referral checks need. */
+  phone?: string | null; line1?: string | null; redeemPoints?: boolean; giftWrap?: boolean; ip?: string | null;
+};
+
+const extrasFor = (input: CheckoutQuoteInput): CheckoutExtras => ({
+  redeemPoints: !!input.redeemPoints,
+  giftWrap: !!input.giftWrap,
+  phone: input.phone ?? null,
+  address: input.line1 && input.pincode ? { line1: input.line1, pincode: input.pincode } : null,
+  // No usable IP (the host sent none): skip the network signal rather than match everyone.
+  ipHash: input.ip && input.ip !== "unknown" ? hashIp(input.ip) : null,
+});
 
 /** Live price preview for the checkout page — exactly the calculation placeOrder will use. */
 export async function checkoutQuote(input: CheckoutQuoteInput) {
   const settings = await getSettings();
-  const cart = await getCartView({ shippingMethod: input.shippingMethod, state: input.state, paymentMethod: input.paymentMethod ?? null, couponCode: input.couponCode, email: input.email });
+  const checkout = extrasFor(input);
+  const cart = await getCartView({ shippingMethod: input.shippingMethod, state: input.state, paymentMethod: input.paymentMethod ?? null, couponCode: input.couponCode, email: input.email, checkout });
   const service = input.pincode ? await checkPincode(input.pincode, settings) : null;
   const leadDays = Math.max(0, ...cart.lines.map((l) => l.leadTimeDays));
   const methods = settings.shipping.methods
@@ -35,7 +52,7 @@ export async function checkoutQuote(input: CheckoutQuoteInput) {
   // The online-payment discount depends on the method, so price the other choice too when it's on.
   const prepaidOn = !!prepaidRule(settings) && cart.lines.length > 0;
   const other = prepaidOn
-    ? await getCartView({ shippingMethod: input.shippingMethod, state: input.state, paymentMethod: input.paymentMethod === "razorpay" ? "cod_advance" : "razorpay", couponCode: input.couponCode, email: input.email })
+    ? await getCartView({ shippingMethod: input.shippingMethod, state: input.state, paymentMethod: input.paymentMethod === "razorpay" ? "cod_advance" : "razorpay", couponCode: input.couponCode, email: input.email, checkout })
     : null;
   const offline = input.paymentMethod === "razorpay" && other ? other : cart; // totals without the online discount
   const online = input.paymentMethod === "razorpay" ? cart : other;
@@ -85,7 +102,12 @@ const STOCK_ERRORS: Record<string, string> = {
   SHOP_COUPON_FIRST_ORDER: "This coupon is for first orders only.",
   SHOP_CUSTOM_CHANGED: "A custom print in your cart changed or was already ordered. Please review your cart.",
   SHOP_PAY_LINK_INVALID: "This payment link has expired or was already used.",
+  SHOP_POINTS_CHANGED: "Your points balance has changed. Please check your order summary and try again.",
+  SHOP_POINTS_INVALID: "Sign in to use your loyalty points.",
 };
+
+/** The database refused the referral discount (raced or not a first order): drop the link so the next try is priced without it. */
+const REFERRAL_ERRORS = ["SHOP_REFERRAL_INVALID", "SHOP_REFERRAL_SELF", "SHOP_REFERRAL_FIRST_ORDER", "SHOP_REFERRAL_USED"];
 
 export type PlaceOrderResult = {
   orderId: string;
@@ -109,7 +131,15 @@ export async function placeOrder(input: CheckoutInput, ip: string): Promise<Plac
 
   const billing = input.billingSameAsShipping || !input.billingAddress ? input.shippingAddress : input.billingAddress;
   const method = findMethod(settings, input.shippingMethod);
-  const cart = await getCartView({ ownerKey, shippingMethod: method.id, state: input.shippingAddress.state /* GST place of supply */, paymentMethod: input.paymentMethod, couponCode: input.couponCode ?? null, email: input.contact.email });
+  // Gift options (Phase 5): the message is printed on a card, so its length is checked against the store's limit.
+  const m = settings.marketing;
+  const giftMessage = m.giftOptionsEnabled ? cleanGiftMessage(input.giftMessage, m.giftMessageMaxLength) : null;
+  if (m.giftOptionsEnabled && giftMessageTooLong(input.giftMessage, m.giftMessageMaxLength))
+    throw new ShopError(`Keep the gift message to ${m.giftMessageMaxLength} characters.`, 422, "gift", { giftMessage: `Keep the gift message to ${m.giftMessageMaxLength} characters.` });
+  const cart = await getCartView({
+    ownerKey, shippingMethod: method.id, state: input.shippingAddress.state /* GST place of supply */, paymentMethod: input.paymentMethod, couponCode: input.couponCode ?? null, email: input.contact.email,
+    checkout: extrasFor({ phone: input.contact.phone, line1: input.shippingAddress.line1, pincode: input.shippingAddress.pincode, redeemPoints: input.redeemPoints, giftWrap: input.giftWrap, ip }),
+  });
 
   if (!cart.lines.length) throw new ShopError("Your cart is empty.", 409, "empty_cart");
   if (cart.hasIssues) throw new ShopError("Some items in your cart need attention (stock or availability changed). Please review your cart.", 409, "cart_issues");
@@ -193,6 +223,15 @@ export async function placeOrder(input: CheckoutInput, ip: string): Promise<Plac
         coupon_id: t.coupon?.applied ? (await couponId(t.coupon.code)) : null,
         coupon_code: t.coupon?.applied ? t.coupon.code : null,
         notes: input.notes,
+        gift_message: giftMessage,
+        gift_wrap: t.giftWrapFee > 0 || (m.giftWrapEnabled && !!input.giftWrap),
+        gift_wrap_fee: t.giftWrapFee,
+        hide_prices: m.giftOptionsEnabled && !!input.hidePrices,
+        loyalty_points_redeemed: t.loyaltyPoints,
+        loyalty_discount: t.loyaltyDiscount,
+        referral_code: t.referral?.applied && cart.referral.status === "ok" ? cart.referral.code : null,
+        referral_discount: t.referral?.applied ? t.referralDiscount : 0,
+        referral_friend_key: cart.referral.status === "ok" ? cart.referral.friendKey : null,
         ip_hash: hashIp(ip),
       },
       p_items: items,
@@ -202,6 +241,10 @@ export async function placeOrder(input: CheckoutInput, ip: string): Promise<Plac
       const [code, name, left] = (error.message ?? "").split(":");
       if (code === "SHOP_OUT_OF_STOCK") throw new ShopError(Number(left) > 0 ? `Only ${left} of “${name}” left. Please update your cart.` : `“${name}” just sold out. Please update your cart.`, 409, "stock");
       if (STOCK_ERRORS[code]) throw new ShopError(STOCK_ERRORS[code], 409, code.toLowerCase());
+      if (REFERRAL_ERRORS.includes(code)) {
+        (await cookies()).delete(REFERRAL_COOKIE);
+        throw new ShopError("The referral discount can't be used for this order, so it has been removed. Please check your total and place the order again.", 409, "referral");
+      }
       console.error("[shop] place order failed:", error.code, error.message, error.details);
       throw new ShopError("We couldn't place your order. Please try again.", 500);
     }

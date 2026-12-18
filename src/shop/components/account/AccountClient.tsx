@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
-import { Heart, LoaderCircle, LogOut, MapPin, Package, ShieldCheck, Trash2, User } from "lucide-react";
+import { Heart, LoaderCircle, LogOut, MapPin, Package, ShieldCheck, Sparkles, Trash2, User } from "lucide-react";
 import { shopHref } from "@/shop/config";
 import { api, ApiError } from "../api";
 import { AddressFields, emptyAddress, type AddressValue } from "../checkout/AddressFields";
@@ -18,12 +18,13 @@ const NAV = [
   { href: "/account/security", label: "Profile & security", icon: ShieldCheck },
 ];
 
-export function AccountNav() {
+export function AccountNav({ rewards = false }: { rewards?: boolean }) {
   const path = usePathname();
+  const items = rewards ? [...NAV.slice(0, 2), { href: "/account/rewards", label: "Rewards", icon: Sparkles }, ...NAV.slice(2)] : NAV;
   return (
-    <nav aria-label="Account" className="card p-2">
+    <nav aria-label="Account" className="card min-w-0 p-2">
       <ul className="flex gap-1 overflow-x-auto lg:flex-col">
-        {NAV.map(({ href, label, icon: Icon }) => {
+        {items.map(({ href, label, icon: Icon }) => {
           const h = shopHref(href);
           const active = href === "/account" ? path === h : path.startsWith(h);
           return (

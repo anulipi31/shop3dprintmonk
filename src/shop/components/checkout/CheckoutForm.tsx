@@ -5,7 +5,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Banknote, CreditCard, HandCoins, KeyRound, LoaderCircle, Lock, ShieldCheck, Truck } from "lucide-react";
+import { Banknote, CreditCard, Gift, HandCoins, KeyRound, LoaderCircle, Lock, ShieldCheck, Sparkles, Truck, UserPlus } from "lucide-react";
 import { shopHref } from "@/shop/config";
 import { PERSONALISED_NEEDS_ONLINE_PAYMENT } from "@/shop/lib/customization";
 import { formatDeliveryRange } from "@/shop/lib/delivery";
@@ -33,7 +33,11 @@ type Quote = {
   upiFirst: boolean;
 };
 /** Store features the checkout page switches on (all off by default). */
-export type CheckoutFeatures = { pinAutofill: boolean; otp: { enabled: boolean; phone: boolean }; cartReminders: boolean; whatsappReminder: boolean; whatsappUpdates?: boolean };
+export type CheckoutFeatures = {
+  pinAutofill: boolean; otp: { enabled: boolean; phone: boolean }; cartReminders: boolean; whatsappReminder: boolean; whatsappUpdates?: boolean;
+  /** Phase 5 gift options (null = off). */
+  gift?: { message: boolean; maxMessage: number; wrap: boolean; wrapPrice: number } | null;
+};
 const NO_FEATURES: CheckoutFeatures = { pinAutofill: false, otp: { enabled: false, phone: false }, cartReminders: false, whatsappReminder: false, whatsappUpdates: false };
 type PlaceResult = { orderNumber: string; accessKey: string; redirect: string; payment: Parameters<typeof payWithRazorpay>[0] | null };
 
@@ -63,6 +67,13 @@ export function CheckoutForm({ customer, addresses, gstEnabled, codFee, features
   const [waUpdates, setWaUpdates] = useState<boolean | null>(null);
   const waUpdatesOn = waUpdates ?? whatsappUpdatesDefault(payment);
   const [showOtp, setShowOtp] = useState(false);
+  // Phase 5: loyalty points and gift options.
+  const [redeemPoints, setRedeemPoints] = useState(false);
+  const [giftWrap, setGiftWrap] = useState(false);
+  const [giftMessage, setGiftMessage] = useState("");
+  const [isGift, setIsGift] = useState(false);
+  const [hidePrices, setHidePrices] = useState(false);
+  const gift = features.gift ?? null;
   const [terms, setTerms] = useState(false);
   const [quote, setQuote] = useState<Quote | null>(null);
   const [quoteErr, setQuoteErr] = useState<string | null>(null);
@@ -75,11 +86,15 @@ export function CheckoutForm({ customer, addresses, gstEnabled, codFee, features
 
   // Live, server-calculated totals whenever something that affects price changes.
   const pin = /^[1-9]\d{5}$/.test(ship.pincode) ? ship.pincode : undefined;
+  // The referral check needs the phone and address line (self-referral); only sent once a referral link is in play.
+  const referralInPlay = !!quote?.cart.referral;
+  const refPhone = referralInPlay ? contact.phone : undefined;
+  const refLine1 = referralInPlay && pin ? ship.line1 : undefined;
   useEffect(() => {
     let cancelled = false;
     const t = setTimeout(async () => {
       try {
-        const q = await api<Quote>("/checkout/quote", { body: { shippingMethod: method || undefined, state: ship.state || undefined, pincode: pin, paymentMethod: payment, email: contact.email || null } });
+        const q = await api<Quote>("/checkout/quote", { body: { shippingMethod: method || undefined, state: ship.state || undefined, pincode: pin, paymentMethod: payment, email: contact.email || null, phone: refPhone || null, line1: refLine1 || null, redeemPoints, giftWrap: !!gift?.wrap && giftWrap } });
         if (cancelled) return;
         setQuote(q);
         setQuoteErr(null);
@@ -95,7 +110,7 @@ export function CheckoutForm({ customer, addresses, gstEnabled, codFee, features
       cancelled = true;
       clearTimeout(t);
     };
-  }, [method, ship.state, pin, payment, contact.email, requote]);
+  }, [method, ship.state, pin, payment, contact.email, requote, refPhone, refLine1, redeemPoints, giftWrap, gift?.wrap]);
 
   // Abandoned-cart reminders: remember how to reach the shopper (guests only with consent).
   const lastContact = useRef<string | null>(null);
@@ -135,9 +150,13 @@ export function CheckoutForm({ customer, addresses, gstEnabled, codFee, features
       password: !customer && createAccount ? password : null,
       marketingOptIn: optIn,
       whatsappUpdates: features.whatsappUpdates ? waUpdatesOn : false,
+      redeemPoints: !!cart?.loyalty?.available && redeemPoints,
+      giftWrap: !!gift?.wrap && giftWrap,
+      giftMessage: gift?.message && isGift ? giftMessage : null,
+      hidePrices: !!gift?.message && isGift && hidePrices,
       acceptTerms: terms,
     }),
-    [idemKey, contact, ship, billSame, bill, wantGst, gstin, businessName, method, payment, cart?.couponCode, notes, customer, createAccount, password, optIn, terms, features.whatsappUpdates, waUpdatesOn],
+    [idemKey, contact, ship, billSame, bill, wantGst, gstin, businessName, method, payment, cart?.couponCode, notes, customer, createAccount, password, optIn, terms, features.whatsappUpdates, waUpdatesOn, cart?.loyalty?.available, redeemPoints, gift, giftWrap, isGift, giftMessage, hidePrices],
   );
 
   async function pay(result: PlaceResult) {
@@ -306,6 +325,40 @@ export function CheckoutForm({ customer, addresses, gstEnabled, codFee, features
               ))}
             </div>
           )}
+          {gift && (gift.message || gift.wrap) && (
+            <div className="mt-6 border-t border-line pt-5">
+              <h3 className="flex items-center gap-2 font-semibold"><Gift className="h-4 w-4 text-accent-ink" aria-hidden="true" /> Gift options</h3>
+              <div className="mt-3 space-y-3">
+                {gift.wrap && (
+                  <label className="flex cursor-pointer items-start gap-3 text-sm">
+                    <input type="checkbox" className="mt-0.5 h-5 w-5 shrink-0 accent-[var(--color-accent-ink)]" checked={giftWrap} onChange={(e) => setGiftWrap(e.target.checked)} />
+                    <span>Gift wrap it {gift.wrapPrice > 0 ? <span className="text-muted">(+{formatINR(gift.wrapPrice)})</span> : <span className="text-success">(free)</span>}</span>
+                  </label>
+                )}
+                {gift.message && (
+                  <>
+                    <label className="flex cursor-pointer items-start gap-3 text-sm">
+                      <input type="checkbox" className="mt-0.5 h-5 w-5 shrink-0 accent-[var(--color-accent-ink)]" checked={isGift} onChange={(e) => setIsGift(e.target.checked)} />
+                      <span>This is a gift — add a message card</span>
+                    </label>
+                    {isGift && (
+                      <div className="space-y-3 pl-8">
+                        <div>
+                          <label htmlFor="gift-message" className="field-label">Message for the card <span className="font-normal text-muted">(printed as written)</span></label>
+                          <textarea id="gift-message" className="input" rows={3} maxLength={gift.maxMessage} value={giftMessage} onChange={(e) => setGiftMessage(e.target.value)} aria-invalid={!!err("giftMessage")} aria-describedby="gift-message-count" placeholder="Happy Diwali! Love, Asha" />
+                          {err("giftMessage") ? <p className="field-error" role="alert">{err("giftMessage")}</p> : <p id="gift-message-count" className="field-hint">{[...giftMessage].length}/{gift.maxMessage} characters</p>}
+                        </div>
+                        <label className="flex cursor-pointer items-start gap-3 text-sm">
+                          <input type="checkbox" className="mt-0.5 h-5 w-5 shrink-0 accent-[var(--color-accent-ink)]" checked={hidePrices} onChange={(e) => setHidePrices(e.target.checked)} />
+                          <span>Hide prices on the packing slip <span className="text-muted">(your invoice is emailed to you)</span></span>
+                        </label>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          )}
         </Section>
 
         <Section n={5} title="Payment">
@@ -369,7 +422,7 @@ export function CheckoutForm({ customer, addresses, gstEnabled, codFee, features
           )}
           <div className="mt-5">
             <label htmlFor="notes" className="field-label">Order notes <span className="font-normal text-muted">(optional)</span></label>
-            <textarea id="notes" className="input" rows={2} maxLength={1000} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Delivery instructions, gift message…" />
+            <textarea id="notes" className="input" rows={2} maxLength={1000} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder={gift?.message ? "Delivery instructions…" : "Delivery instructions, gift message…"} />
           </div>
           {!customer && (
             <div className="mt-5 rounded-xl bg-paper p-4">
@@ -410,6 +463,25 @@ export function CheckoutForm({ customer, addresses, gstEnabled, codFee, features
               ))}
             </ul>
             <CouponBox cart={cart} onChange={() => setRequote((n) => n + 1)} />
+            {cart.referral && (
+              <p className={`flex items-start gap-2 rounded-xl p-3 text-sm ${cart.referral.applied ? "bg-success/10 text-success" : "bg-paper text-muted"}`} role="status">
+                <UserPlus className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{cart.referral.applied ? `Referral: ${formatINR(cart.referral.amount)} off your first order` : cart.referral.status === "ok" && !cart.referral.message ? `Referral: ${formatINR(cart.referral.amount)} off your first order — checked when you enter your details` : cart.referral.message}</span>
+              </p>
+            )}
+            {cart.loyalty && cart.loyalty.balance > 0 && (
+              cart.loyalty.available ? (
+                <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-line p-3 text-sm">
+                  <input type="checkbox" className="mt-0.5 h-5 w-5 shrink-0 accent-[var(--color-accent-ink)]" checked={redeemPoints} onChange={(e) => setRedeemPoints(e.target.checked)} />
+                  <span>
+                    <span className="flex items-center gap-1 font-semibold"><Sparkles className="h-4 w-4 text-accent-ink" aria-hidden="true" /> Use {cart.loyalty.available.points} points, save {formatINR(cart.loyalty.available.value)}</span>
+                    <span className="text-muted">You have {cart.loyalty.balance} points</span>
+                  </span>
+                </label>
+              ) : (
+                <p className="flex items-center gap-2 text-sm text-muted"><Sparkles className="h-4 w-4 text-accent-ink" aria-hidden="true" /> You have {cart.loyalty.balance} points — not enough to use yet.</p>
+              )
+            )}
             {quoteErr && <Notice tone="danger">{quoteErr}</Notice>}
             <SummaryRows cart={cart} shippingKnown />
             {cart.totals.taxBreakdown.type === "inter" ? (

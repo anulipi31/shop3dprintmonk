@@ -185,6 +185,45 @@ export const afterSalesSettingsSchema = z.object({
   reorderReminderDays: z.number().int().min(0).max(365).default(0),
 });
 
+/** Loyalty and marketing (Phase 5). Everything that changes prices is off by default. */
+export const marketingSettingsSchema = z.object({
+  /** Loyalty points: earned on delivered orders (signed-in customers), redeemed at checkout. */
+  loyaltyEnabled: z.boolean().default(false),
+  /** Points earned per ₹100 paid for items. */
+  loyaltyEarnPer100: z.number().min(0).max(100).default(2),
+  /** ₹ value of one point. */
+  loyaltyPointValue: z.number().min(0.01).max(100).default(1),
+  /** Points can pay for at most this % of the items. */
+  loyaltyMaxRedeemPercent: z.number().int().min(1).max(50).default(20),
+  /** Smallest balance that can be redeemed. */
+  loyaltyMinRedeemPoints: z.number().int().min(1).max(100000).default(50),
+  /** Earned points expire after this many days (0 = never). */
+  loyaltyExpiryDays: z.number().int().min(0).max(3650).default(365),
+  /** Referral programme: the friend gets ₹ off their first order, the referrer gets ₹ credit (a single-use code). */
+  referralsEnabled: z.boolean().default(false),
+  referralFriendDiscount: z.number().min(0).max(100000).default(100),
+  /** Items value the friend's first order needs for the discount. */
+  referralFriendMinOrder: z.number().min(0).max(1000000).default(499),
+  referralReward: z.number().min(0).max(100000).default(100),
+  /** Days the referrer's credit code stays valid. */
+  referralRewardDays: z.number().int().min(1).max(730).default(90),
+  /** Rewards one customer can earn (0 = no limit). */
+  referralMaxRewards: z.number().int().min(0).max(1000).default(10),
+  /** Off: the referral discount and a coupon don't combine — the bigger one is used. */
+  referralStacksWithCoupons: z.boolean().default(false),
+  /** Festival campaigns (Admin → Campaigns): banners, a coupon and a collection between two dates. */
+  campaignsEnabled: z.boolean().default(true),
+  /** Gift message (printed on a card) and "hide prices on the packing slip" at checkout. */
+  giftOptionsEnabled: z.boolean().default(false),
+  giftMessageMaxLength: z.number().int().min(20).max(500).default(200),
+  /** Gift wrap add-on at checkout. */
+  giftWrapEnabled: z.boolean().default(false),
+  giftWrapPrice: z.number().min(0).max(10000).default(49),
+  /** "Shop the look": Instagram photos linked to products, on the homepage. */
+  shopTheLookEnabled: z.boolean().default(false),
+  shopTheLookTitle: str("Shop the look"),
+});
+
 export const settingsSchemas = {
   store: storeSettingsSchema,
   tax: taxSettingsSchema,
@@ -195,6 +234,7 @@ export const settingsSchemas = {
   homepage: homepageSettingsSchema,
   storefront: storefrontSettingsSchema,
   afterSales: afterSalesSettingsSchema,
+  marketing: marketingSettingsSchema,
 } as const;
 
 export type SettingsSection = keyof typeof settingsSchemas;

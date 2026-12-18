@@ -93,4 +93,13 @@ describe("admin roles", () => {
   it("lets every role moderate reviews (photo rewards are sent on approval)", () => {
     for (const r of ["owner", "manager", "staff"] as const) expect(can(r, "reviews")).toBe(true);
   });
+  it("limits Phase 5 marketing tools: campaigns (discounts), looks (content), points and referrals (customers)", () => {
+    for (const p of ["discounts", "content", "customers"] as const) {
+      expect(can("owner", p)).toBe(true);
+      expect(can("manager", p)).toBe(true);
+      expect(can("staff", p)).toBe(false);
+    }
+    // The loyalty and referral amounts are store settings: owner only.
+    expect(can("manager", "settings")).toBe(false);
+  });
 });

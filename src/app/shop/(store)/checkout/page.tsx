@@ -37,6 +37,9 @@ export default async function CheckoutPage() {
           cartReminders: settings.storefront.abandonedCartEnabled,
           whatsappReminder: settings.storefront.abandonedCartEnabled && canMessage("cart_reminder"),
           whatsappUpdates: settings.afterSales.whatsappOrderUpdates && messagingIntegrations.whatsapp,
+          gift: settings.marketing.giftOptionsEnabled || settings.marketing.giftWrapEnabled
+            ? { message: settings.marketing.giftOptionsEnabled, maxMessage: settings.marketing.giftMessageMaxLength, wrap: settings.marketing.giftWrapEnabled, wrapPrice: settings.marketing.giftWrapPrice }
+            : null,
         }}
       />
     </div>

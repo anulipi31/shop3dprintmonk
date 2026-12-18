@@ -133,15 +133,20 @@ export function CouponBox({ cart, onChange }: { cart: PublicCart; onChange?: (c:
 
 export function SummaryRows({ cart, shippingKnown = false }: { cart: PublicCart; shippingKnown?: boolean }) {
   const t = cart.totals;
+  // Coupon part = everything not shown on its own row.
+  const couponPart = Math.round((t.discountTotal - t.bundleDiscount - t.bulkDiscount - (t.prepaidDiscount ?? 0) - (t.referralDiscount ?? 0) - (t.loyaltyDiscount ?? 0)) * 100) / 100;
   return (
     <dl className="space-y-2 text-sm">
       <div className="flex justify-between"><dt className="text-muted">Subtotal ({cart.itemCount} item{cart.itemCount === 1 ? "" : "s"})</dt><dd>{formatINR(t.subtotal)}</dd></div>
       {cart.bundles.map((b) => <div key={b.name} className="flex justify-between text-success"><dt>Bundle: {b.name}</dt><dd>−{formatINR(b.discount)}</dd></div>)}
       {t.bulkDiscount > 0.004 && <div className="flex justify-between text-success"><dt>Bulk discount</dt><dd>−{formatINR(t.bulkDiscount)}</dd></div>}
-      {t.discountTotal - t.bundleDiscount - t.bulkDiscount - (t.prepaidDiscount ?? 0) > 0.004 && <div className="flex justify-between text-success"><dt>{cart.bundles.length || t.bulkDiscount > 0 || t.prepaidDiscount > 0 ? "Coupon discount" : "Discount"}</dt><dd>−{formatINR(Math.round((t.discountTotal - t.bundleDiscount - t.bulkDiscount - (t.prepaidDiscount ?? 0)) * 100) / 100)}</dd></div>}
+      {couponPart > 0.004 && <div className="flex justify-between text-success"><dt>{cart.bundles.length || t.bulkDiscount > 0 || t.prepaidDiscount > 0 || t.referralDiscount > 0 || t.loyaltyDiscount > 0 ? "Coupon discount" : "Discount"}</dt><dd>−{formatINR(couponPart)}</dd></div>}
+      {(t.referralDiscount ?? 0) > 0.004 && <div className="flex justify-between text-success"><dt>Referral discount</dt><dd>−{formatINR(t.referralDiscount)}</dd></div>}
       {(t.prepaidDiscount ?? 0) > 0.004 && <div className="flex justify-between text-success"><dt>Online payment discount</dt><dd>−{formatINR(t.prepaidDiscount)}</dd></div>}
+      {(t.loyaltyDiscount ?? 0) > 0.004 && <div className="flex justify-between text-success"><dt>Loyalty points ({t.loyaltyPoints})</dt><dd>−{formatINR(t.loyaltyDiscount)}</dd></div>}
       <div className="flex justify-between"><dt className="text-muted">Shipping</dt><dd>{t.shippingTotal === 0 ? <span className="font-semibold text-success">Free</span> : shippingKnown ? formatINR(t.shippingTotal) : `from ${formatINR(t.shippingTotal)}`}</dd></div>
       {t.codFee > 0 && <div className="flex justify-between"><dt className="text-muted">Cash on delivery fee</dt><dd>{formatINR(t.codFee)}</dd></div>}
+      {(t.giftWrapFee ?? 0) > 0 && <div className="flex justify-between"><dt className="text-muted">Gift wrap</dt><dd>{formatINR(t.giftWrapFee)}</dd></div>}
       <div className="flex justify-between border-t border-line pt-3 text-base font-extrabold"><dt>Total</dt><dd>{formatINR(t.grandTotal)}</dd></div>
       <div className="flex justify-between text-xs text-muted"><dt>Includes GST</dt><dd>{formatINR(t.taxTotal)}</dd></div>
     </dl>

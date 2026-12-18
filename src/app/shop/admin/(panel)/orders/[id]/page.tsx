@@ -7,7 +7,8 @@ import { listReturns, returnPhotoUrls } from "@/shop/server/returns";
 import { IN_PRODUCTION } from "@/shop/lib/order-status";
 import { photoUrl } from "@/shop/server/photos";
 import { notFound } from "next/navigation";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, Gift } from "lucide-react";
+import { discountRows } from "@/shop/lib/order-totals";
 import { PageTitle } from "@/shop/components/admin/kit";
 import { OrderAdminPanel } from "@/shop/components/admin/OrderAdmin";
 import { TrackingPanel } from "@/shop/components/account/TrackingPanel";
@@ -93,10 +94,10 @@ export default async function AdminOrder({ params }: { params: Promise<{ id: str
             </table>
             <dl className="ml-auto mt-4 max-w-xs space-y-1 text-sm">
               <Row k="Subtotal" v={formatINR(o.subtotal)} />
-              {o.discount_total - (o.prepaid_discount ?? 0) > 0.004 && <Row k="Discount" v={`−${formatINR(Math.round((o.discount_total - (o.prepaid_discount ?? 0)) * 100) / 100)}`} />}
-              {(o.prepaid_discount ?? 0) > 0.004 && <Row k="Online payment discount" v={`−${formatINR(o.prepaid_discount ?? 0)}`} />}
+              {discountRows(o).map((d) => <Row key={d.label} k={d.label} v={`−${formatINR(d.amount)}`} />)}
               <Row k={`Shipping (${o.shipping_method_label ?? o.shipping_method})`} v={formatINR(o.shipping_total)} />
               {o.cod_fee > 0 && <Row k="COD fee" v={formatINR(o.cod_fee)} />}
+              {(o.gift_wrap_fee ?? 0) > 0 && <Row k="Gift wrap" v={formatINR(o.gift_wrap_fee ?? 0)} />}
               <Row k="Grand total" v={formatINR(o.grand_total)} bold />
               <Row k={t?.type === "inter" ? `IGST` : `CGST + SGST`} v={t?.type === "inter" ? formatINR(t.igst ?? 0) : `${formatINR(t?.cgst ?? 0)} + ${formatINR(t?.sgst ?? 0)}`} />
               {refunded > 0 && <Row k="Refunded" v={`−${formatINR(refunded)}`} />}
@@ -110,6 +111,25 @@ export default async function AdminOrder({ params }: { params: Promise<{ id: str
             </>
           )}
 
+          {(o.gift_message || o.gift_wrap || o.hide_prices) && (
+            <section className="card border-accent/40 p-5 text-sm" aria-label="Gift options">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="flex items-center gap-2 font-bold"><Gift className="h-4 w-4 text-accent-ink" aria-hidden="true" /> Gift order</h2>
+                <Link href={shopHref(`/admin/api/orders/${o.id}/slip`)} target="_blank" className="font-semibold text-accent-ink underline">Print packing slip</Link>
+              </div>
+              <ul className="mt-2 space-y-1">
+                {o.gift_wrap && <li>🎁 Gift wrap{(o.gift_wrap_fee ?? 0) > 0 ? ` (${formatINR(o.gift_wrap_fee ?? 0)})` : ""}</li>}
+                {o.hide_prices && <li>Hide prices on the packing slip</li>}
+              </ul>
+              {o.gift_message && (
+                <div className="mt-3 rounded-lg bg-paper p-3">
+                  <p className="text-xs font-semibold uppercase text-muted">Message card</p>
+                  <p className="mt-1 whitespace-pre-line break-words">{o.gift_message}</p>
+                </div>
+              )}
+            </section>
+          )}
+
           <div className="grid gap-6 md:grid-cols-2">
             <section className="card p-5 text-sm">
               <h2 className="font-bold">Customer</h2>
@@ -117,6 +137,13 @@ export default async function AdminOrder({ params }: { params: Promise<{ id: str
               {o.customer_id ? <Link href={shopHref(`/admin/customers/${o.customer_id}`)} className="mt-2 inline-block font-semibold text-accent-ink">View customer →</Link> : <p className="mt-2 text-muted">Guest checkout</p>}
               {o.gstin && <p className="mt-3">GSTIN <span className="font-mono">{o.gstin}</span><br />{o.business_name}</p>}
               {o.notes && <p className="mt-3 rounded-lg bg-paper p-2"><strong>Customer note:</strong> {o.notes}</p>}
+              {(o.loyalty_points_redeemed || o.loyalty_points_earned || o.referral_code) ? (
+                <p className="mt-3 text-muted">
+                  {o.loyalty_points_redeemed ? `${o.loyalty_points_redeemed} points used. ` : ""}
+                  {o.loyalty_points_earned ? `${o.loyalty_points_earned} points earned. ` : ""}
+                  {o.referral_code ? <>Referred with code <span className="font-mono">{o.referral_code}</span>.</> : null}
+                </p>
+              ) : null}
             </section>
             <section className="card p-5 text-sm">
               <h2 className="font-bold">Shipping address</h2>

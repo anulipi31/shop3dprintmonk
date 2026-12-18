@@ -1,3 +1,4 @@
+import { redeemablePoints } from "./marketing";
 import { formatINR, round2 } from "./money";
 import { collectsCash, type PaymentMethod } from "./payment";
 
@@ -69,6 +70,14 @@ export type PricingInput = {
   /** GST state codes. Same state → CGST + SGST, otherwise IGST. Unknown destination → intra-state estimate. */
   storeStateCode: string | null;
   destinationStateCode: string | null;
+  /** Referral (Phase 5): ₹ off a friend's first order, checked for eligibility by the server beforehand. */
+  referral?: { code: string; amount: number } | null;
+  /** When false (default), the referral discount and a coupon don't combine: the bigger item discount is used. */
+  referralStacksWithCoupons?: boolean;
+  /** Loyalty points (Phase 5): the signed-in customer's balance and the store's redemption rules. */
+  loyalty?: { balance: number; pointValue: number; maxRedeemPercent: number; minRedeemPoints: number; redeem: boolean } | null;
+  /** Gift wrap add-on (Phase 5), charged like a fee (GST at the shipping rate). 0 = none. */
+  giftWrapFee?: number;
 };
 
 export type PricedLine = PricingLine & {
@@ -100,6 +109,16 @@ export type Totals = {
   bulkDiscount: number;
   /** Discount for paying online (included in discountTotal). */
   prepaidDiscount: number;
+  /** Referral discount on a friend's first order (included in discountTotal). */
+  referralDiscount: number;
+  referral: { code: string; applied: boolean; message: string | null } | null;
+  /** Points used and what they took off (included in discountTotal). */
+  loyaltyPoints: number;
+  loyaltyDiscount: number;
+  /** What the customer could redeem on this cart (shown as "Use 120 points, save ₹120"). */
+  loyaltyAvailable: { points: number; value: number } | null;
+  /** Gift wrap add-on (a fee, like shipping). */
+  giftWrapFee: number;
 };
 
 const taxOf = (amount: number, rate: number, inclusive: boolean) => (inclusive ? (amount * rate) / (100 + rate) : (amount * rate) / 100);
@@ -260,14 +279,61 @@ export function computeTotals(input: PricingInput): Totals {
     }
   }
   for (const l of lines) l.discount = round2(Math.min(l.lineSubtotal, (bulk.perLine.get(l.key) ?? 0) + (bundle.perLine.get(l.key) ?? 0) + (couponLines.get(l.key) ?? 0)));
+
+  // ── Referral (friend's first order) ──────────────────────────────────────
+  // A fixed ₹ amount on the items coupons can discount. Without stacking, the bigger of the
+  // coupon and the referral discount is used.
+  let referralResult: Totals["referral"] = null;
+  let referralDiscount = 0;
+  const ref = input.referral;
+  if (ref && ref.amount > 0 && lines.length) {
+    const couponItems = round2([...couponLines.values()].reduce((s, v) => s + v, 0));
+    const open = lines.filter((l) => !l.noCoupon && l.lineSubtotal - l.discount > 0);
+    const room = round2(open.reduce((s, l) => s + l.lineSubtotal - l.discount + (input.referralStacksWithCoupons ? 0 : (couponLines.get(l.key) ?? 0)), 0));
+    const amount = round2(Math.min(ref.amount, room));
+    if (!input.referralStacksWithCoupons && couponItems > 0 && amount > 0) {
+      if (amount > couponItems) {
+        // The referral saves more: drop the coupon's item discount (free shipping from it goes too).
+        for (const l of lines) l.discount = round2(Math.max(0, l.discount - (couponLines.get(l.key) ?? 0)));
+        couponLines = new Map();
+        couponFreeShipping = false;
+        if (couponResult) couponResult = { code: couponResult.code, applied: false, superseded: true, message: `Your referral discount (${formatINR(amount)}) is the better deal, so this code isn't used (they don't combine).` };
+      } else {
+        referralResult = { code: ref.code, applied: false, message: "Your coupon saves more than the referral discount, so the coupon is used (they don't combine)." };
+      }
+    }
+    if (!referralResult) {
+      const per = spread(lines.filter((l) => !l.noCoupon), amount);
+      for (const l of lines) l.discount = round2(Math.min(l.lineSubtotal, l.discount + (per.get(l.key) ?? 0)));
+      referralDiscount = round2([...per.values()].reduce((s, v) => s + v, 0));
+      referralResult = { code: ref.code, applied: referralDiscount > 0, message: referralDiscount > 0 ? null : "The referral discount doesn't apply to the items in your cart." };
+    }
+  }
   // Online-payment discount last, on what the items cost after every other discount.
   const prepaid = input.paymentMethod === "razorpay" ? prepaidAllocation(lines, input.prepaidDiscount ?? null) : new Map<string, number>();
   for (const l of lines) l.discount = round2(Math.min(l.lineSubtotal, l.discount + (prepaid.get(l.key) ?? 0)));
   const prepaidDiscount = round2([...prepaid.values()].reduce((s, v) => s + v, 0));
+
+  // ── Loyalty points, after every discount (they work like store credit) ─────
+  let loyaltyPoints = 0;
+  let loyaltyDiscount = 0;
+  let loyaltyAvailable: Totals["loyaltyAvailable"] = null;
+  const lo = input.loyalty;
+  if (lo && lines.length) {
+    const itemsNet = round2(lines.reduce((s, l) => s + l.lineSubtotal - l.discount, 0));
+    const r = redeemablePoints(lo.balance, itemsNet, lo);
+    loyaltyAvailable = r.points > 0 ? r : null;
+    if (lo.redeem && r.points > 0) {
+      const per = spread(lines, r.value);
+      for (const l of lines) l.discount = round2(Math.min(l.lineSubtotal, l.discount + (per.get(l.key) ?? 0)));
+      loyaltyDiscount = round2([...per.values()].reduce((s, v) => s + v, 0));
+      loyaltyPoints = loyaltyDiscount >= r.value - 0.001 ? r.points : Math.floor(loyaltyDiscount / lo.pointValue + 1e-9);
+    }
+  }
   const discountTotal = round2(lines.reduce((s, l) => s + l.discount, 0));
   const afterDiscount = round2(subtotal - discountTotal);
-  // Paying online must never cost free shipping: the threshold ignores the online-payment discount.
-  const forShipping = round2(afterDiscount + prepaidDiscount);
+  // Paying online or with points must never cost free shipping: the threshold ignores both.
+  const forShipping = round2(afterDiscount + prepaidDiscount + loyaltyDiscount);
 
   // ── Shipping ──────────────────────────────────────────────────────────────
   let shippingTotal = 0;
@@ -301,7 +367,8 @@ export function computeTotals(input: PricingInput): Totals {
     l.lineTotal = round2(inclusive ? net : net + l.taxAmount);
     addRate(l.gstRate, l.taxable, l.taxAmount);
   }
-  const fees = round2(shippingTotal + codFee);
+  const giftWrapFee = lines.length && (input.giftWrapFee ?? 0) > 0 ? round2(input.giftWrapFee!) : 0;
+  const fees = round2(shippingTotal + codFee + giftWrapFee);
   const feeTax = round2(taxOf(fees, input.shippingGstRate, inclusive));
   if (fees > 0) addRate(input.shippingGstRate, round2(inclusive ? fees - feeTax : fees), feeTax);
 
@@ -337,7 +404,31 @@ export function computeTotals(input: PricingInput): Totals {
     bundles: bundle.applied,
     bulkDiscount: bulk.total,
     prepaidDiscount,
+    referralDiscount,
+    referral: referralResult,
+    loyaltyPoints,
+    loyaltyDiscount,
+    loyaltyAvailable,
+    giftWrapFee,
   };
+}
+
+/** Spreads a ₹ amount over lines in proportion to what each still costs (last line takes the rounding). */
+function spread(lines: PricedLine[], amount: number) {
+  const perLine = new Map<string, number>();
+  const net = (l: PricedLine) => round2(l.lineSubtotal - l.discount);
+  const open = lines.filter((l) => net(l) > 0);
+  const value = round2(open.reduce((s, l) => s + net(l), 0));
+  const total = round2(Math.max(0, Math.min(amount, value)));
+  if (total <= 0) return perLine;
+  let left = total;
+  open.forEach((l, i) => {
+    const share = i === open.length - 1 ? left : round2((total * net(l)) / value);
+    const d = round2(Math.max(0, Math.min(share, net(l), left)));
+    if (d > 0) perLine.set(l.key, d);
+    left = round2(left - d);
+  });
+  return perLine;
 }
 
 /** Clean prepaid-discount setting: null when switched off or worth nothing. */

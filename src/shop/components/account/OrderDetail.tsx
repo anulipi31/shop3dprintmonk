@@ -3,6 +3,7 @@ import { Check, CircleCheck, Download, FileText } from "lucide-react";
 import { shopHref } from "@/shop/config";
 import { formatDeliveryRange } from "@/shop/lib/delivery";
 import { formatINR } from "@/shop/lib/money";
+import { discountRows } from "@/shop/lib/order-totals";
 import { cashDueOnDelivery, onlineAmountDue } from "@/shop/lib/payment";
 import { customerCanCancel, ORDER_STATUS_LABEL, PAYMENT_STATUS_LABEL, paymentStatusLabel, statusTone, trackingStepLabel, TRACKING_STEPS } from "@/shop/lib/order-status";
 import type { OrderRow } from "@/shop/server/orders";
@@ -91,6 +92,20 @@ export async function OrderDetail({ order: o, accessKey, justPlaced, extra }: { 
 
       {tracked.length > 0 && <TrackingPanel initial={tracked} orderNumber={o.order_number} accessKey={accessKey} />}
 
+      {(o.gift_message || o.gift_wrap || (o.loyalty_points_earned ?? 0) > 0) && (
+        <section className="card p-5 text-sm" aria-label="Gift and rewards">
+          {o.gift_wrap && <p className="font-semibold">🎁 Gift wrapped</p>}
+          {o.gift_message && (
+            <div className={o.gift_wrap ? "mt-3" : ""}>
+              <p className="text-xs font-semibold uppercase text-muted">Your gift message</p>
+              <p className="mt-1 whitespace-pre-line break-words rounded-lg bg-paper p-3">{o.gift_message}</p>
+              {o.hide_prices && <p className="mt-2 text-muted">Prices are left off the packing slip.</p>}
+            </div>
+          )}
+          {(o.loyalty_points_earned ?? 0) > 0 && <p className={o.gift_message || o.gift_wrap ? "mt-3" : ""}>You earned <strong>{o.loyalty_points_earned} loyalty points</strong> on this order.</p>}
+        </section>
+      )}
+
       {finished && (
         <section className="card p-5" aria-label="Your finished item">
           <h2 className="font-bold">Your finished item</h2>
@@ -163,10 +178,10 @@ export async function OrderDetail({ order: o, accessKey, justPlaced, extra }: { 
           <div className="card p-5 text-sm">
             <dl className="space-y-2">
               <Row k="Subtotal" v={formatINR(o.subtotal)} />
-              {o.discount_total - (o.prepaid_discount ?? 0) > 0.004 && <Row k={`Discount${o.coupon_code ? ` (${o.coupon_code})` : ""}`} v={`−${formatINR(Math.round((o.discount_total - (o.prepaid_discount ?? 0)) * 100) / 100)}`} />}
-              {(o.prepaid_discount ?? 0) > 0.004 && <Row k="Online payment discount" v={`−${formatINR(o.prepaid_discount ?? 0)}`} />}
+              {discountRows(o).map((d) => <Row key={d.label} k={d.label} v={`−${formatINR(d.amount)}`} />)}
               <Row k={`Shipping${o.shipping_method_label ? ` · ${o.shipping_method_label}` : ""}`} v={o.shipping_total ? formatINR(o.shipping_total) : "Free"} />
               {o.cod_fee > 0 && <Row k="COD fee" v={formatINR(o.cod_fee)} />}
+              {(o.gift_wrap_fee ?? 0) > 0 && <Row k="Gift wrap" v={formatINR(o.gift_wrap_fee ?? 0)} />}
               <div className="flex justify-between border-t border-line pt-2 text-base font-extrabold"><dt>Total</dt><dd>{formatINR(o.grand_total)}</dd></div>
               <Row k="Includes GST" v={formatINR(o.tax_total)} muted />
               {o.payment_method === "cod_advance" && o.advance_amount > 0 && (

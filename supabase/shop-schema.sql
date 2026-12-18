@@ -590,6 +590,10 @@ declare
   v_link       record;
   v_link_id    uuid;
   v_print      record;
+  v_points     integer := coalesce((p_order->>'loyalty_points_redeemed')::integer, 0);
+  v_ref_code   text := nullif(p_order->>'referral_code', '');
+  v_ref        record;
+  v_phone10    text := right(regexp_replace(coalesce(p_order->>'phone', ''), '\D', '', 'g'), 10);
 begin
   if p_order->>'idempotency_key' is not null then
     select id, order_number into v_existing from shop_orders where idempotency_key = p_order->>'idempotency_key';
@@ -676,12 +680,39 @@ begin
     end if;
   end if;
 
+  -- Loyalty points (Phase 5): the balance is checked under a lock on the customer.
+  if v_points < 0 or (v_points > 0 and v_customer is null) then raise exception 'SHOP_POINTS_INVALID'; end if;
+  if v_points > 0 then
+    perform 1 from shop_customers where id = v_customer for update;
+    if shop_loyalty_balance(v_customer) < v_points then raise exception 'SHOP_POINTS_CHANGED'; end if;
+  end if;
+
+  -- Referral (Phase 5): a friend's first order only, never the referrer's own details.
+  -- (Address and device checks are done by the server before this.)
+  if v_ref_code is not null then
+    select c.customer_id, c.is_active, cu.email, cu.phone, cu.status into v_ref
+      from shop_referral_codes c join shop_customers cu on cu.id = c.customer_id
+     where c.code = v_ref_code;
+    if not found or not v_ref.is_active or v_ref.status <> 'active' then raise exception 'SHOP_REFERRAL_INVALID'; end if;
+    if v_ref.customer_id = v_customer or lower(v_ref.email) = v_email
+       or (length(v_phone10) = 10 and right(regexp_replace(coalesce(v_ref.phone, ''), '\D', '', 'g'), 10) = v_phone10) then
+      raise exception 'SHOP_REFERRAL_SELF';
+    end if;
+    if exists (select 1 from shop_orders o
+                where o.status <> 'cancelled'
+                  and (lower(o.email) = v_email or (v_customer is not null and o.customer_id = v_customer)
+                       or (length(v_phone10) = 10 and right(regexp_replace(o.phone, '\D', '', 'g'), 10) = v_phone10))) then
+      raise exception 'SHOP_REFERRAL_FIRST_ORDER';
+    end if;
+  end if;
+
   insert into shop_orders (
     order_number, idempotency_key, access_key, owner_key, customer_id, email, phone, customer_name,
     status, payment_status, payment_method, shipping_address, billing_address, gstin, business_name,
     shipping_method, shipping_method_label, estimated_delivery_from, estimated_delivery_to,
     subtotal, discount_total, shipping_total, cod_fee, tax_total, grand_total, prices_include_tax, tax_breakdown,
-    coupon_id, coupon_code, notes, ip_hash, advance_amount, pay_link_id, prepaid_discount
+    coupon_id, coupon_code, notes, ip_hash, advance_amount, pay_link_id, prepaid_discount,
+    gift_message, gift_wrap, gift_wrap_fee, hide_prices, loyalty_points_redeemed, loyalty_discount, referral_code, referral_discount
   ) values (
     p_order->>'order_number', p_order->>'idempotency_key', p_order->>'access_key', p_order->>'owner_key', v_customer,
     p_order->>'email', p_order->>'phone', p_order->>'customer_name',
@@ -694,7 +725,10 @@ begin
     coalesce((p_order->>'prices_include_tax')::boolean, true), coalesce(p_order->'tax_breakdown', '{}'::jsonb),
     nullif(p_order->>'coupon_id', '')::uuid, nullif(p_order->>'coupon_code', ''), nullif(p_order->>'notes', ''), p_order->>'ip_hash',
     coalesce((p_order->>'advance_amount')::numeric, 0), nullif(p_order->>'pay_link_id', '')::uuid,
-    coalesce((p_order->>'prepaid_discount')::numeric, 0)
+    coalesce((p_order->>'prepaid_discount')::numeric, 0),
+    nullif(p_order->>'gift_message', ''), coalesce((p_order->>'gift_wrap')::boolean, false), coalesce((p_order->>'gift_wrap_fee')::numeric, 0),
+    coalesce((p_order->>'hide_prices')::boolean, false), v_points, coalesce((p_order->>'loyalty_discount')::numeric, 0),
+    v_ref_code, coalesce((p_order->>'referral_discount')::numeric, 0)
   ) returning id into v_order_id;
 
   if v_link_id is not null then
@@ -732,6 +766,22 @@ begin
     values ((p_order->>'coupon_id')::uuid, v_order_id, v_customer, p_order->>'email');
   end if;
 
+  if v_points > 0 then
+    insert into shop_loyalty_ledger (customer_id, order_id, kind, points, note)
+    values (v_customer, v_order_id, 'redeem', -v_points, 'Used on order ' || (p_order->>'order_number'));
+  end if;
+
+  if v_ref_code is not null then
+    begin
+      insert into shop_referrals (referrer_id, code, order_id, friend_customer_id, friend_email, friend_key, friend_phone, friend_discount)
+      values (v_ref.customer_id, v_ref_code, v_order_id, v_customer, p_order->>'email',
+              coalesce(nullif(p_order->>'referral_friend_key', ''), v_email), nullif(v_phone10, ''),
+              coalesce((p_order->>'referral_discount')::numeric, 0));
+    exception when unique_violation then
+      raise exception 'SHOP_REFERRAL_USED';
+    end;
+  end if;
+
   insert into shop_order_events (order_id, status, payment_status, note, actor)
   values (v_order_id, (p_order->>'status')::shop_order_status, (p_order->>'payment_status')::shop_payment_status, 'Order placed', 'customer');
 
@@ -767,6 +817,12 @@ begin
     delete from shop_coupon_redemptions where order_id = p_order_id;
     if found then update shop_coupons set used_count = greatest(used_count - 1, 0) where id = v_order.coupon_id; end if;
   end if;
+
+  -- Phase 5: give back loyalty points spent on the order, take back points earned on it,
+  -- and free a pending referral so the friend can use it on another order.
+  perform shop_loyalty_settle(p_order_id, 1);
+  update shop_referrals set status = 'void', voided_at = now(), void_reason = left('Order ' || p_reason, 200)
+   where order_id = p_order_id and status = 'pending';
 
   update shop_orders set stock_released = true where id = p_order_id;
   return true;
@@ -1656,6 +1712,262 @@ begin
   if p_action = 'restock' then update shop_returns set restocked_at = now() where id = p_return_id;
   else update shop_returns set replacement_sent_at = now() where id = p_return_id; end if;
   return true;
+end $$;
+
+-- ── Phase 5: loyalty and marketing — safe to re-run ────────────────────────
+-- Order fields: gift options, loyalty points used/earned/given back, referral discount.
+alter table public.shop_orders add column if not exists gift_message text;
+alter table public.shop_orders add column if not exists gift_wrap boolean not null default false;
+alter table public.shop_orders add column if not exists gift_wrap_fee numeric(12, 2) not null default 0;
+alter table public.shop_orders add column if not exists hide_prices boolean not null default false;
+alter table public.shop_orders add column if not exists loyalty_points_redeemed integer not null default 0;
+alter table public.shop_orders add column if not exists loyalty_discount numeric(12, 2) not null default 0;
+alter table public.shop_orders add column if not exists loyalty_points_earned integer not null default 0;
+alter table public.shop_orders add column if not exists loyalty_points_restored integer not null default 0;
+alter table public.shop_orders add column if not exists loyalty_points_reversed integer not null default 0;
+alter table public.shop_orders add column if not exists loyalty_settled_fraction numeric(6, 4) not null default 0;
+alter table public.shop_orders add column if not exists referral_code text;
+alter table public.shop_orders add column if not exists referral_discount numeric(12, 2) not null default 0;
+do $$ begin
+  alter table public.shop_orders add constraint shop_orders_gift_message_len check (gift_message is null or char_length(gift_message) <= 500);
+exception when duplicate_object then null; end $$;
+do $$ begin
+  alter table public.shop_orders add constraint shop_orders_loyalty_nonneg check (loyalty_points_redeemed >= 0 and loyalty_points_earned >= 0 and loyalty_discount >= 0 and gift_wrap_fee >= 0 and referral_discount >= 0);
+exception when duplicate_object then null; end $$;
+
+-- Loyalty points ledger: one row per change; the balance is the sum. Earned rows carry an
+-- expiry; points are used oldest first (see shop_loyalty_expire).
+create table if not exists public.shop_loyalty_ledger (
+  id           uuid primary key default gen_random_uuid(),
+  customer_id  uuid not null references public.shop_customers (id) on delete cascade,
+  order_id     uuid references public.shop_orders (id) on delete set null,
+  kind         text not null check (kind in ('earn', 'redeem', 'restore', 'reverse', 'expire', 'adjust')),
+  points       integer not null check (points <> 0),
+  expires_at   timestamptz,
+  note         text check (char_length(note) <= 300),
+  admin_id     uuid,
+  created_at   timestamptz not null default now()
+);
+create index if not exists shop_loyalty_ledger_customer_idx on public.shop_loyalty_ledger (customer_id, created_at desc);
+create unique index if not exists shop_loyalty_one_earn_per_order on public.shop_loyalty_ledger (order_id) where kind = 'earn';
+create unique index if not exists shop_loyalty_one_redeem_per_order on public.shop_loyalty_ledger (order_id) where kind = 'redeem';
+
+-- Referral programme: one code per customer; one referral per friend (by email and by phone).
+create table if not exists public.shop_referral_codes (
+  customer_id  uuid primary key references public.shop_customers (id) on delete cascade,
+  code         text not null unique check (code ~ '^[A-Z0-9]{6,12}$'),
+  is_active    boolean not null default true,
+  created_at   timestamptz not null default now()
+);
+
+create table if not exists public.shop_referrals (
+  id                  uuid primary key default gen_random_uuid(),
+  referrer_id         uuid not null references public.shop_customers (id) on delete cascade,
+  code                text not null,
+  order_id            uuid not null unique references public.shop_orders (id) on delete cascade,
+  friend_customer_id  uuid references public.shop_customers (id) on delete set null,
+  friend_email        text not null,
+  friend_key          text not null,
+  friend_phone        text,
+  friend_discount     numeric(12, 2) not null default 0,
+  status              text not null default 'pending' check (status in ('pending', 'rewarded', 'void')),
+  reward_amount       numeric(12, 2),
+  reward_coupon       text,
+  rewarded_at         timestamptz,
+  voided_at           timestamptz,
+  void_reason         text check (char_length(void_reason) <= 200),
+  created_at          timestamptz not null default now(),
+  updated_at          timestamptz not null default now()
+);
+create index if not exists shop_referrals_referrer_idx on public.shop_referrals (referrer_id, created_at desc);
+create index if not exists shop_referrals_pending_idx on public.shop_referrals (status) where status = 'pending';
+create unique index if not exists shop_referrals_one_per_friend on public.shop_referrals (friend_key) where status <> 'void';
+create unique index if not exists shop_referrals_one_per_phone on public.shop_referrals (friend_phone) where status <> 'void' and friend_phone is not null;
+drop trigger if exists shop_referrals_updated_at on public.shop_referrals;
+create trigger shop_referrals_updated_at before update on public.shop_referrals for each row execute function public.shop_touch_updated_at();
+
+-- Festival campaigns: banners, a coupon and a collection that go live and end with the campaign.
+create table if not exists public.shop_campaigns (
+  id             uuid primary key default gen_random_uuid(),
+  name           text not null check (char_length(name) between 1 and 120),
+  slug           text not null unique check (slug ~ '^[a-z0-9][a-z0-9-]{0,79}$'),
+  preset         text,
+  theme          text not null default 'accent' check (theme in ('dark', 'light', 'accent')),
+  headline       text check (char_length(headline) <= 150),
+  description    text check (char_length(description) <= 600),
+  starts_at      timestamptz,
+  ends_at        timestamptz,
+  is_enabled     boolean not null default false,
+  coupon_id      uuid references public.shop_coupons (id) on delete set null,
+  collection_id  uuid references public.shop_collections (id) on delete set null,
+  created_at     timestamptz not null default now(),
+  updated_at     timestamptz not null default now(),
+  constraint shop_campaigns_dates check (starts_at is null or ends_at is null or ends_at > starts_at)
+);
+create index if not exists shop_campaigns_window_idx on public.shop_campaigns (starts_at, ends_at) where is_enabled;
+drop trigger if exists shop_campaigns_updated_at on public.shop_campaigns;
+create trigger shop_campaigns_updated_at before update on public.shop_campaigns for each row execute function public.shop_touch_updated_at();
+alter table public.shop_banners add column if not exists campaign_id uuid references public.shop_campaigns (id) on delete set null;
+create index if not exists shop_banners_campaign_idx on public.shop_banners (campaign_id) where campaign_id is not null;
+
+-- "Shop the look": Instagram photos (stored in shop-media) linked to products.
+create table if not exists public.shop_looks (
+  id             uuid primary key default gen_random_uuid(),
+  image_url      text not null check (image_url ~ '^https://'),
+  image_path     text,
+  caption        text check (char_length(caption) <= 300),
+  instagram_url  text check (instagram_url is null or instagram_url ~ '^https://www\.instagram\.com/(p|reel|tv)/[A-Za-z0-9_-]+/$'),
+  product_ids    uuid[] not null default '{}',
+  sort_order     integer not null default 100,
+  is_active      boolean not null default true,
+  created_at     timestamptz not null default now()
+);
+
+do $$
+declare t text;
+begin
+  foreach t in array array['shop_loyalty_ledger', 'shop_referral_codes', 'shop_referrals', 'shop_campaigns', 'shop_looks'] loop
+    execute format('alter table public.%I enable row level security', t);
+  end loop;
+end $$;
+
+-- Expire points that are past their date. Points are used oldest first, so whatever has left
+-- the balance (redeemed, reversed, expired) counts against the oldest lots. One customer, or
+-- everyone (cron) when p_customer is null. Returns the points expired.
+create or replace function public.shop_loyalty_expire(p_customer uuid default null)
+returns integer
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  c     uuid;
+  due   integer;
+  total integer := 0;
+begin
+  for c in
+    select l.customer_id from shop_loyalty_ledger l
+     where (p_customer is null or l.customer_id = p_customer)
+     group by l.customer_id
+    having coalesce(sum(l.points) filter (where l.points > 0 and l.expires_at is not null and l.expires_at <= now()), 0)
+         > coalesce(-sum(l.points) filter (where l.points < 0), 0)
+  loop
+    perform 1 from shop_customers where id = c for update;
+    select coalesce(sum(points) filter (where points > 0 and expires_at is not null and expires_at <= now()), 0)
+         - coalesce(-sum(points) filter (where points < 0), 0)
+      into due from shop_loyalty_ledger where customer_id = c;
+    if due > 0 then
+      insert into shop_loyalty_ledger (customer_id, kind, points, note) values (c, 'expire', -due, 'Points expired');
+      total := total + due;
+    end if;
+  end loop;
+  return total;
+end $$;
+
+-- Current balance (after expiring anything that is due).
+create or replace function public.shop_loyalty_balance(p_customer uuid)
+returns integer
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  perform shop_loyalty_expire(p_customer);
+  return coalesce((select sum(points) from shop_loyalty_ledger where customer_id = p_customer), 0);
+end $$;
+
+-- Refunds and cancellations: give back points spent on the order and take back points earned
+-- on it, in proportion to the share refunded (0–1). Only ever moves forward, so calling it
+-- again with the same or a smaller share changes nothing.
+create or replace function public.shop_loyalty_settle(p_order_id uuid, p_fraction numeric)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  o         record;
+  f         numeric;
+  v_restore integer;
+  v_reverse integer;
+  v_expiry  timestamptz;
+begin
+  select id, customer_id, order_number, loyalty_points_redeemed, loyalty_points_earned, loyalty_points_restored,
+         loyalty_points_reversed, loyalty_settled_fraction
+    into o from shop_orders where id = p_order_id for update;
+  if not found then return null; end if;
+  f := greatest(o.loyalty_settled_fraction, least(greatest(coalesce(p_fraction, 0), 0), 1));
+  v_restore := greatest(0, round(o.loyalty_points_redeemed * f)::integer - o.loyalty_points_restored);
+  v_reverse := greatest(0, round(o.loyalty_points_earned * f)::integer - o.loyalty_points_reversed);
+  if o.customer_id is not null then
+    if v_restore > 0 then
+      -- Given-back points expire with the customer's newest earned points (never sooner than a
+      -- month); when earned points don't expire, neither do these.
+      select max(expires_at) into v_expiry
+        from shop_loyalty_ledger where customer_id = o.customer_id and kind = 'earn' and expires_at is not null;
+      if v_expiry is not null then v_expiry := greatest(v_expiry, now() + interval '30 days'); end if;
+      insert into shop_loyalty_ledger (customer_id, order_id, kind, points, expires_at, note)
+      values (o.customer_id, o.id, 'restore', v_restore, v_expiry, 'Points given back: ' || o.order_number);
+    end if;
+    if v_reverse > 0 then
+      insert into shop_loyalty_ledger (customer_id, order_id, kind, points, note)
+      values (o.customer_id, o.id, 'reverse', -v_reverse, 'Points taken back (refund): ' || o.order_number);
+    end if;
+  else
+    v_restore := 0; v_reverse := 0;
+  end if;
+  update shop_orders
+     set loyalty_settled_fraction = f,
+         loyalty_points_restored = loyalty_points_restored + v_restore,
+         loyalty_points_reversed = loyalty_points_reversed + v_reverse
+   where id = p_order_id;
+  return jsonb_build_object('restored', v_restore, 'reversed', v_reverse, 'fraction', f);
+end $$;
+
+-- Points for a delivered order (once per order; signed-in customers only). An order that was
+-- already partly refunded keeps only the points for what was kept.
+create or replace function public.shop_loyalty_earn(p_order_id uuid, p_points integer, p_expires_at timestamptz)
+returns integer
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  o record;
+begin
+  select id, customer_id, order_number, status, loyalty_points_earned, loyalty_settled_fraction
+    into o from shop_orders where id = p_order_id for update;
+  if not found or o.customer_id is null or o.loyalty_points_earned > 0 or coalesce(p_points, 0) <= 0
+     or o.status in ('cancelled', 'refunded') then
+    return 0;
+  end if;
+  insert into shop_loyalty_ledger (customer_id, order_id, kind, points, expires_at, note)
+  values (o.customer_id, o.id, 'earn', p_points, p_expires_at, 'Points for order ' || o.order_number);
+  update shop_orders set loyalty_points_earned = p_points where id = p_order_id;
+  if o.loyalty_settled_fraction > 0 then
+    perform shop_loyalty_settle(p_order_id, o.loyalty_settled_fraction);
+  end if;
+  return p_points;
+end $$;
+
+-- Admin correction (+/- points). The balance can't go below zero.
+create or replace function public.shop_loyalty_adjust(p_customer uuid, p_points integer, p_note text, p_admin_id uuid)
+returns integer
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  bal integer;
+begin
+  if coalesce(p_points, 0) = 0 then raise exception 'SHOP_POINTS_INVALID'; end if;
+  perform 1 from shop_customers where id = p_customer for update;
+  if not found then raise exception 'SHOP_POINTS_INVALID'; end if;
+  bal := shop_loyalty_balance(p_customer);
+  if bal + p_points < 0 then raise exception 'SHOP_POINTS_NEGATIVE:%', bal; end if;
+  insert into shop_loyalty_ledger (customer_id, kind, points, note, admin_id)
+  values (p_customer, 'adjust', p_points, left(coalesce(nullif(trim(p_note), ''), 'Adjusted by the team'), 300), p_admin_id);
+  return bal + p_points;
 end $$;
 
 -- ── Lock down shop functions (keep this block LAST) ─────────────────────────

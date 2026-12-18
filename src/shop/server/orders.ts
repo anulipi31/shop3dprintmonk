@@ -51,6 +51,9 @@ export type OrderRow = {
   delivered_at?: string | null;
   review_request_sent_at?: string | null;
   reorder_reminder_sent_at?: string | null;
+  /** Phase 5: gift options, loyalty points and referral discount. */
+  gift_message?: string | null; gift_wrap?: boolean; gift_wrap_fee?: number; hide_prices?: boolean;
+  loyalty_points_redeemed?: number; loyalty_discount?: number; loyalty_points_earned?: number; referral_code?: string | null; referral_discount?: number;
   shipping_address: notify.EmailOrder["shipping_address"]; billing_address: notify.EmailOrder["shipping_address"];
   gstin: string | null; business_name: string | null; shipping_method: string; shipping_method_label: string | null;
   estimated_delivery_from: string | null; estimated_delivery_to: string | null;
@@ -70,6 +73,7 @@ function normalize(o: OrderRow): OrderRow {
   return {
     ...o,
     advance_amount: n(o.advance_amount), subtotal: n(o.subtotal), discount_total: n(o.discount_total), shipping_total: n(o.shipping_total), cod_fee: n(o.cod_fee), tax_total: n(o.tax_total), grand_total: n(o.grand_total), prepaid_discount: n(o.prepaid_discount),
+    gift_wrap_fee: n(o.gift_wrap_fee), loyalty_discount: n(o.loyalty_discount), referral_discount: n(o.referral_discount), loyalty_points_redeemed: n(o.loyalty_points_redeemed), loyalty_points_earned: n(o.loyalty_points_earned),
     items: (o.items ?? []).map((i) => ({ ...i, unit_price: n(i.unit_price), line_subtotal: n(i.line_subtotal), discount: n(i.discount), tax_rate: n(i.tax_rate), tax_amount: n(i.tax_amount), line_total: n(i.line_total) })),
     events: (o.events ?? []).sort((a, b) => a.created_at.localeCompare(b.created_at)),
     shipments: (o.shipments ?? []).sort((a, b) => a.created_at.localeCompare(b.created_at)),
@@ -268,6 +272,12 @@ export async function updateOrderStatus(orderId: string, next: OrderStatus, acto
   if (next === "shipped")
     await step("shipped email", () => notify.sendOrderShipped(toEmailOrder(fresh), { carrier: last?.carrier ?? null, tracking_number: last?.tracking_number ?? null, tracking_url: last?.tracking_url ?? null }));
   if (next === "delivered") await step("delivered email", () => notify.sendOrderDelivered(toEmailOrder(fresh)));
+  if (next === "delivered" && fresh.customer_id)
+    await step("loyalty points", async () => {
+      const { earnForOrder } = await import("./loyalty");
+      const pts = await earnForOrder(fresh);
+      if (pts > 0) await addEvent(orderId, { note: `${pts} loyalty points earned`, actor: "system", visible: true });
+    });
   if (next === "payment_confirmed" && o.status === "pending_payment") await afterConfirmed(fresh, true);
   if (next === "printing" || next === "shipped" || next === "delivered") {
     const { notifyOrderUpdate } = await import("./order-updates");
@@ -289,6 +299,9 @@ export async function cancelOrder(orderId: string, opts: { actor: string; reason
     "cancel",
   );
   await addEvent(orderId, { status: "cancelled", note: opts.reason ? `Cancelled: ${opts.reason}` : "Cancelled", actor: opts.actor });
+  // Loyalty points used on the order come back and a pending referral is freed (the stock
+  // release does the same; this covers "cancel without restocking"). Idempotent.
+  await import("./loyalty").then((m) => m.settleCancelled(orderId)).catch((e) => console.error("[shop] loyalty settle on cancel failed:", e));
 
   let refundNote: string | null = null;
   // Refund what was actually paid: the full total, or just the advance of a partial-COD order.
@@ -349,6 +362,8 @@ export async function refundOrder(orderId: string, opts: { amount: number; reaso
   await db().from("shop_orders").update(patch).eq("id", orderId);
   await addEvent(orderId, { status: full && opts.markStatus !== false ? "refunded" : null, payment_status: patch.payment_status as PaymentStatus, note: `Refund of ₹${amount}${viaGateway > 0 && manualPart > 0 ? ` (₹${viaGateway} via Razorpay, ₹${manualPart} recorded manually)` : status === "manual" ? " (recorded manually)" : ""}: ${opts.reason}`, actor: opts.actor });
   if (opts.restock) await db().rpc("shop_release_order_stock", { p_order_id: orderId, p_reason: "refund", p_release_coupon: false });
+  // Loyalty: points spent come back and points earned go, in proportion to the share refunded.
+  await import("./loyalty").then((m) => m.settleAfterRefund(orderId, round2(refunded + amount), received)).catch((e) => console.error("[shop] loyalty settle on refund failed:", e));
   if (!opts.silent) await notify.sendRefundProcessed(toEmailOrder(o), amount);
   return { amount, status, viaGateway, manual: manualPart };
 }

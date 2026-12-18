@@ -209,8 +209,8 @@ curl -s https://www.3dprintmonk.com/shop/api/cron -H "Authorization: Bearer $CRO
 
 It releases stock from unpaid orders (after checking Razorpay), syncs Delhivery tracking, and cleans up expired sessions,
 tokens, abandoned guest carts and unbought custom-print uploads (§3.10). When switched on (§3.11) it also flags or
-cancels unconfirmed COD orders and sends abandoned-cart reminders, and (§3.12) review requests, occasion campaigns
-and "order again" reminders. Keep the existing daily `/api/cron/cleanup-uploads` job too.
+cancels unconfirmed COD orders and sends abandoned-cart reminders, (§3.12) review requests, occasion campaigns
+and "order again" reminders, and (§3.13) expires loyalty points and rewards referrers. Keep the existing daily `/api/cron/cleanup-uploads` job too.
 
 ### 3.6 Email
 
@@ -567,6 +567,94 @@ are never emailed.
 5. Order page → *Remind me*. Admin → Reminders → new campaign dated within 7 days → *Schedule* → run the
    cron → email with an unsubscribe link → *Stop reminders* → the next campaign skips that address.
 
+### 3.13 Loyalty and marketing (Phase 5)
+
+Run the latest `supabase/shop-schema.sql` first (adds `shop_loyalty_ledger`, `shop_referral_codes`,
+`shop_referrals`, `shop_campaigns`, `shop_looks`, the gift / points / referral columns on `shop_orders`
+and the `shop_loyalty_*` functions — all RLS-locked with no public policies, functions service-role only).
+Re-running it is safe. **No new environment variables**: nothing here uses an outside service. Every
+switch is in **Admin → Store settings → Loyalty & marketing**, and everything that changes checkout or
+prices is **off by default**.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Loyalty points | off | Earn and redeem points |
+| Points per ₹100 spent | 2 | Earned on what the items cost after discounts (shipping, COD and gift-wrap fees excluded), when the order is marked *Delivered* |
+| Value of 1 point (₹) | 1 | |
+| Max % of an order paid with points | 20 (1–50) | Of the items' price after every other discount |
+| Minimum points to redeem | 50 | |
+| Points expire after (days) | 365 (0 = never) | Oldest points are used first |
+| Referral programme | off | |
+| Friend's discount (₹) / minimum order (₹) | 100 / 499 | First order only |
+| Referrer's reward (₹) | 100 | A single-use `REF-…` code, valid for *reward valid (days)* (90) |
+| Max rewards per referrer | 10 (0 = no limit) | |
+| Referral discount combines with coupons | off | When off, the bigger saving is used |
+| Festival campaigns | on | When off, no campaign goes live |
+| Gift options / gift wrap / wrap price | off / off / ₹49 | Message length limit 200 (20–500) |
+| Shop the look / section title | off / "Shop the look" | |
+
+**Loyalty points.** Signed-in customers see *Use N points, save ₹X* in the checkout summary. Points are
+applied in `computeTotals` after every other discount (so they never cost free shipping), and
+`shop_place_order` re-checks the balance under a row lock on the customer — two tabs can't spend the same
+points. Everything is a row in `shop_loyalty_ledger` (*earn / redeem / restore / reverse / expire /
+adjust*). Points are earned once per order when it's marked *Delivered*. Cancelling gives spent points
+back and takes earned points away; a refund does both in proportion to the amount refunded (never
+twice). The cron writes expiry rows. Customers see their balance, what expires in the next 30 days and
+their history in **My account → Rewards**; staff see it on the customer's admin page and can add or take
+away points with a reason (audit-logged, the balance can't go below zero). **Admin → Points & referrals**
+shows the totals.
+
+**Referrals.** Each signed-in customer gets a code and a link `/r/<CODE>` under **My account → Rewards**
+(copy, WhatsApp share, system share). Opening the link stores the code in an httpOnly cookie for 30 days
+and shows *A friend invited you* on the homepage. At checkout the friend gets the discount on their
+first order above the minimum. Self-referral is refused when the friend's account, email (Gmail dots and
+`+tags` ignored), phone, delivery address (PIN + first line), network (hashed IP of the referrer's recent
+orders) or device (the referrer's cart keys) matches the referrer, and the database re-checks account,
+email, phone, "first order" and "one referral per friend" when the order is placed. The cron rewards the
+referrer once the friend's order is delivered and the return window has passed with no return; cancelled,
+refunded or returned orders are voided. Rewards are emailed as a single-use code. Staff can void a
+pending referral in **Admin → Points & referrals**.
+
+**Festival campaigns.** **Admin → Campaigns** (owners and managers): start from the Diwali, Rakhi, Holi or
+Christmas preset (name and slug only — the content is yours) or a blank one. A campaign has a start and
+end (India time), a headline and description, an optional coupon and collection, and ticked banners.
+While it's switched on and inside its dates the homepage shows a campaign band (headline, coupon code,
+collection link and 4 of its products) and its banners; before and after, its banners are hidden and its
+coupon says *This code isn't active yet* / *This offer has ended*. Nothing has to be scheduled: the
+homepage refreshes every minute. Deleting a campaign switches its banners off.
+
+**Gift options at checkout.** *Gift wrap (+₹X)* is added as a fee (GST at the shipping rate). *This is a
+gift* opens a card message (character counter, limit from settings, checked again on the server) and
+*Hide prices on the packing slip*. The admin order page shows a **Gift order** panel and every order has
+**Packing slip / job sheet** (`/admin/api/orders/<id>/slip`): items, personalisation, GIFT WRAP / MESSAGE
+CARD / NO PRICES flags and the message printed in a cut-out card. All text is escaped.
+
+**Shop the look.** **Admin → Homepage & content → Shop the look**: upload a photo from your Instagram post
+(JPG/PNG/WebP up to 8 MB, checked from its bytes) or paste an image link, which is downloaded once into
+`shop-media/looks/` (https only, private and internal addresses refused at every redirect, 8 MB / 10 s
+limit). Link up to 12 products and, optionally, the Instagram post. The homepage grid opens a dialog
+(loaded only when tapped) listing the products. The shop never calls Instagram.
+
+**Scheduled job.** The 15-minute cron (§3.5) also expires points and processes referral rewards.
+
+**Manual test (staging):**
+1. Store settings → Loyalty & marketing: turn on points, referrals, gift options and gift wrap, Shop the
+   look.
+2. Customer A: place an order, admin marks it *Delivered* → order history shows *N loyalty points
+   earned*; My account → Rewards shows the balance. Admin → customer → *Adjust points* +100.
+3. Customer A: checkout again → tick *Use N points* → total drops by at most 20 %. Cancel that order in
+   admin → the points come back once.
+4. Copy A's referral link; in a private window open it → *A friend invited you*. Check out as new customer
+   B with a different email/phone/address → *Referral discount* row. Try again with A's phone → refused
+   ("you can't use your own link"). Mark B's order delivered, set `delivered_at` back past the return window,
+   run the cron → A gets a `REF-…` code by email.
+5. Admin → Campaigns → *Diwali* → add dates (start now), a coupon, a collection and a banner, switch on →
+   homepage shows the band and banner; set the end in the past → both disappear and the coupon is refused.
+6. Checkout with *Gift wrap*, *This is a gift* (message) and *Hide prices* → admin order → *Gift order*
+   panel → *Print packing slip* shows the card and no prices.
+7. Admin → Homepage & content → *Add a look* (upload) → link 2 products → homepage → tap the photo.
+8. Repeat 3–7 at 375 px wide.
+
 ## 4. Environment variables (shop)
 
 All documented in `.env.example`. ★ = secret.
@@ -660,6 +748,13 @@ it repairs them.
   YES/NO replies, mobile formats, one-time code rules, PIN → state.
 - `supabase/tests/phase3.test.sql` — RLS on the new tables, `shop_login_code_check` (right code once,
   attempt limit burns the code, expired), online-discount and COD-confirmation constraints.
+- `src/shop/lib/phase5.test.ts` — points earned / redeemable / FIFO expiry / refunded share; points,
+  referral and gift wrap in `computeTotals` (caps, coupon vs referral, stacking, free shipping kept, line
+  sums); self-referral signals; reward timing; campaign states and presets; gift message cleaning;
+  Instagram links and private-address checks for image imports.
+- `supabase/tests/phase5.test.sql` — RLS and grants on the Phase 5 tables and functions, points earned
+  once, redeemed under a lock and restored once, proportional reversal, FIFO expiry, non-negative
+  adjustments, referrals (first order, self by phone, one per friend, voided on cancellation).
 - `src/shop/server/server.test.ts` — scrypt hashing, Razorpay checkout & webhook signatures,
   invoice amount-in-words, delivery estimates, role permissions (incl. `quotes` for pay links).
 - The SQL functions were exercised against PostgreSQL 16 (idempotent checkout, out-of-stock

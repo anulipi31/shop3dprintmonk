@@ -32,6 +32,12 @@ export type EmailOrder = {
   advance_amount?: number;
   /** Discount for paying online (part of discount_total). */
   prepaid_discount?: number;
+  /** Phase 5 (all part of discount_total, except the gift-wrap fee). */
+  loyalty_discount?: number;
+  loyalty_points_redeemed?: number;
+  referral_discount?: number;
+  gift_wrap_fee?: number;
+  gift_message?: string | null;
   tax_total: number;
   coupon_code: string | null;
   shipping_address: { fullName: string; line1: string; line2?: string | null; city: string; state: string; pincode: string; phone: string };
@@ -59,11 +65,13 @@ function itemsTable(o: EmailOrder) {
       return `<tr><td style="padding:8px 0;border-bottom:1px solid #f2ebe4;font-size:14px">${esc(i.product_name)}${i.variant_title ? ` <span style="color:#6b5d53">— ${esc(i.variant_title)}</span>` : ""}${custom ? `<br><span style="color:#6b5d53;font-size:12px">${esc(custom)}</span>` : ""}</td><td style="padding:8px 0;border-bottom:1px solid #f2ebe4;font-size:14px;text-align:center">× ${i.quantity}</td><td style="padding:8px 0;border-bottom:1px solid #f2ebe4;font-size:14px;text-align:right">${formatINR(i.line_total)}</td></tr>`;
     })
     .join("");
+  // Coupon, bundle and bulk discounts: everything not shown on its own row below.
+  const other = Math.round((o.discount_total - (o.prepaid_discount ?? 0) - (o.loyalty_discount ?? 0) - (o.referral_discount ?? 0)) * 100) / 100;
   const sum = (label: string, v: number, bold = false) =>
     `<tr><td colspan="2" style="padding:4px 0;font-size:14px;${bold ? "font-weight:700" : "color:#6b5d53"}">${esc(label)}</td><td style="padding:4px 0;font-size:14px;text-align:right;${bold ? "font-weight:700" : ""}">${formatINR(v)}</td></tr>`;
   return `<table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:16px 0">${lines}
-${sum("Subtotal", o.subtotal)}${o.discount_total - (o.prepaid_discount ?? 0) > 0.004 ? sum(`Discount${o.coupon_code ? ` (${o.coupon_code})` : ""}`, -(o.discount_total - (o.prepaid_discount ?? 0))) : ""}${(o.prepaid_discount ?? 0) > 0.004 ? sum("Online payment discount", -(o.prepaid_discount ?? 0)) : ""}
-${sum(`Shipping${o.shipping_method_label ? ` — ${o.shipping_method_label}` : ""}`, o.shipping_total)}${o.cod_fee > 0 ? sum("Cash on delivery fee", o.cod_fee) : ""}
+${sum("Subtotal", o.subtotal)}${other > 0.004 ? sum(`Discount${o.coupon_code ? ` (${o.coupon_code})` : ""}`, -other) : ""}${(o.referral_discount ?? 0) > 0.004 ? sum("Referral discount", -(o.referral_discount ?? 0)) : ""}${(o.prepaid_discount ?? 0) > 0.004 ? sum("Online payment discount", -(o.prepaid_discount ?? 0)) : ""}${(o.loyalty_discount ?? 0) > 0.004 ? sum(`Loyalty points (${o.loyalty_points_redeemed ?? 0})`, -(o.loyalty_discount ?? 0)) : ""}
+${sum(`Shipping${o.shipping_method_label ? ` — ${o.shipping_method_label}` : ""}`, o.shipping_total)}${o.cod_fee > 0 ? sum("Cash on delivery fee", o.cod_fee) : ""}${(o.gift_wrap_fee ?? 0) > 0 ? sum("Gift wrap", o.gift_wrap_fee ?? 0) : ""}
 ${sum("Total (incl. GST)", o.grand_total, true)}<tr><td colspan="3" style="font-size:12px;color:#6b5d53;padding-top:2px">Includes GST of ${formatINR(o.tax_total)}</td></tr></table>`;
 }
 
@@ -420,6 +428,18 @@ export function sendReviewReward(r: { email: string; customerName: string; code:
       `<p style="font-size:24px;font-weight:700;letter-spacing:2px;margin:16px 0;font-family:monospace">${esc(r.code)}</p>` +
       p(`<strong>${esc(r.percent)}% off</strong>, one use, valid until ${esc(r.until)}.`) + btn(shopUrl("/"), "Shop now"),
     `Thanks for your review! Code ${r.code} gives ${r.percent}% off (one use, until ${r.until}).`,
+  );
+}
+
+export function sendReferralReward(r: { email: string; customerName: string; code: string; amount: number; until: string }) {
+  return toCustomer(
+    r.email,
+    `Your friend's order arrived — here's ${formatINR(r.amount)} for you`,
+    "Thanks for the referral",
+    greet(r.customerName) + p("A friend you invited has received their order. As a thank-you, here's credit for your next order:") +
+      `<p style="font-size:24px;font-weight:700;letter-spacing:2px;margin:16px 0;font-family:monospace">${esc(r.code)}</p>` +
+      p(`<strong>${esc(formatINR(r.amount))} off</strong>, one use, valid until ${esc(r.until)}. Enter it as a coupon at checkout.`) + btn(shopUrl("/"), "Shop now"),
+    `Thanks for the referral! Code ${r.code} gives ${formatINR(r.amount)} off (one use, until ${r.until}).`,
   );
 }
 

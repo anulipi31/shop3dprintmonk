@@ -88,6 +88,7 @@ export function OrderAdminPanel(props: {
             {["paid", "cod_pending", "partially_refunded"].includes(props.paymentStatus) && <Btn variant="outline" className="ml-2" pending={a.pending} onClick={() => a.run(() => generateInvoiceAction(props.orderId))}>Generate now</Btn>}
           </div>
         )}
+        <p className="mt-2 text-sm">Packing slip / job sheet · <a href={shopHref(`/admin/api/orders/${props.orderId}/slip`)} target="_blank" rel="noopener" className="font-semibold text-accent-ink underline">Open / print</a></p>
       </section>
 
       {props.canRefund && paid && (

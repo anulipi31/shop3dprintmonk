@@ -64,6 +64,11 @@ export const checkoutSchema = z
     marketingOptIn: z.boolean().default(false),
     /** WhatsApp order updates (Phase 4). Undefined = the default for the payment method (on for COD). */
     whatsappUpdates: z.boolean().optional(),
+    /** Phase 5: use loyalty points, gift wrap, a gift message card and hide prices on the packing slip. */
+    redeemPoints: z.boolean().optional(),
+    giftWrap: z.boolean().optional(),
+    giftMessage: z.string().max(500, "Keep the gift message to 500 characters").optional().nullable(),
+    hidePrices: z.boolean().optional(),
     acceptTerms: z.literal(true, { error: "Please accept the terms to place your order" }),
   })
   .superRefine((d, ctx) => {

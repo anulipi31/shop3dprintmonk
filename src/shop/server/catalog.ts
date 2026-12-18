@@ -287,10 +287,12 @@ export const getBanners = cache(async (): Promise<Banner[]> => {
   const now = new Date().toISOString();
   const { data } = await db()
     .from("shop_banners")
-    .select("id, placement, title, subtitle, cta_label, cta_url, image_url, theme, starts_at, ends_at")
+    .select("id, placement, title, subtitle, cta_label, cta_url, image_url, theme, starts_at, ends_at, campaign_id")
     .eq("is_active", true)
     .order("sort_order");
-  return (data ?? []).filter((b) => live(b, now)).map((b) => ({ id: b.id, placement: b.placement, title: b.title, subtitle: b.subtitle, ctaLabel: b.cta_label, ctaUrl: b.cta_url, imageUrl: b.image_url, theme: b.theme }));
+  // Campaign banners (Phase 5) show only while their campaign is live.
+  const campaigns = (data ?? []).some((b) => b.campaign_id) ? await import("./campaigns").then((m) => m.liveCampaignIds()) : new Set<string>();
+  return (data ?? []).filter((b) => live(b, now) && (!b.campaign_id || campaigns.has(b.campaign_id))).map((b) => ({ id: b.id, placement: b.placement, title: b.title, subtitle: b.subtitle, ctaLabel: b.cta_label, ctaUrl: b.cta_url, imageUrl: b.image_url, theme: b.theme }));
 });
 
 export type Collection = { id: string; slug: string; name: string; description: string | null; imageUrl: string | null; isSeasonal: boolean };
