@@ -3,6 +3,7 @@ import { esc, layout, rows, sendEmail, type SendResult } from "@/lib/email";
 import { serverEnv } from "@/lib/env";
 import { shopUrl } from "@/shop/config";
 import { formatINR } from "@/shop/lib/money";
+import { onlineAmountDue } from "@/shop/lib/payment";
 import { isHttpsUrl } from "@/shop/lib/url";
 import { getSettings } from "./settings";
 import { formatDeliveryRange } from "@/shop/lib/delivery";
@@ -27,6 +28,8 @@ export type EmailOrder = {
   discount_total: number;
   shipping_total: number;
   cod_fee: number;
+  /** Partial COD: the part paid online (0 for other methods). */
+  advance_amount?: number;
   tax_total: number;
   coupon_code: string | null;
   shipping_address: { fullName: string; line1: string; line2?: string | null; city: string; state: string; pincode: string; phone: string };
@@ -116,15 +119,19 @@ export function sendPasswordReset(to: { email: string; fullName: string }, token
 }
 
 // ── Order emails ───────────────────────────────────────────────────────────
+/** Partial COD balance still to be paid in cash on delivery. */
+const balanceDue = (o: EmailOrder) => Math.round((o.grand_total - Number(o.advance_amount ?? 0)) * 100) / 100;
+
 export function sendOrderConfirmation(o: EmailOrder) {
   const cod = o.payment_method === "cod";
+  const partial = o.payment_method === "cod_advance";
   const eta = formatDeliveryRange(o.estimated_delivery_from, o.estimated_delivery_to, { weekday: false, longMonth: true });
   return toCustomer(
     o.email,
     `Order confirmed — ${o.order_number}`,
     "Thank you for your order!",
     p(`Hi ${esc(o.customer_name.split(" ")[0])}, we've received your order <strong>${esc(o.order_number)}</strong> and our print farm is on it.`) +
-      p(cod ? `You chose <strong>Cash on Delivery</strong> — please keep ${formatINR(o.grand_total)} ready when it arrives.` : "Your payment was successful.") +
+      p(cod ? `You chose <strong>Cash on Delivery</strong> — please keep ${formatINR(o.grand_total)} ready when it arrives.` : partial ? `We've received your advance of <strong>${formatINR(Number(o.advance_amount ?? 0))}</strong>. Please keep the balance of <strong>${formatINR(balanceDue(o))}</strong> ready (cash or UPI) when it arrives.` : "Your payment was successful.") +
       (eta ? p(`Estimated delivery: <strong>${esc(eta)}</strong>`) : "") +
       itemsTable(o) +
       `<h2 style="font-size:15px;margin:16px 0 6px">Delivering to</h2><p style="font-size:14px;line-height:1.6;margin:0">${address(o.shipping_address)}</p>` +
@@ -138,10 +145,10 @@ export function sendPaymentSuccess(o: EmailOrder) {
     o.email,
     `Payment received — ${o.order_number}`,
     "Payment received",
-    p(`We've received your payment of <strong>${formatINR(o.grand_total)}</strong> for order <strong>${esc(o.order_number)}</strong>.`) +
+    p(`We've received your ${o.payment_method === "cod_advance" ? "advance payment" : "payment"} of <strong>${formatINR(onlineAmountDue(o))}</strong> for order <strong>${esc(o.order_number)}</strong>.`) +
       (o.invoice_number ? p(`Your GST invoice <strong>${esc(o.invoice_number)}</strong> is available on your order page.`) : "") +
       btn(orderLink(o), "View order & invoice"),
-    `Payment of ${formatINR(o.grand_total)} received for ${o.order_number}. ${orderLink(o)}`,
+    `Payment of ${formatINR(onlineAmountDue(o))} received for ${o.order_number}. ${orderLink(o)}`,
   );
 }
 
@@ -150,7 +157,7 @@ export function sendPaymentFailed(o: EmailOrder) {
     o.email,
     `Payment not completed — ${o.order_number}`,
     "Your payment didn't go through",
-    p(`The payment for order <strong>${esc(o.order_number)}</strong> (${formatINR(o.grand_total)}) was not completed. No money has been taken — if any amount was debited, your bank will reverse it automatically within 5–7 working days.`) +
+    p(`The payment for order <strong>${esc(o.order_number)}</strong> (${formatINR(onlineAmountDue(o))}) was not completed. No money has been taken — if any amount was debited, your bank will reverse it automatically within 5–7 working days.`) +
       p("Your items are reserved for a short while. You can try again with UPI, card, net banking or another method.") +
       btn(orderLink(o), "Retry payment"),
     `Payment for ${o.order_number} failed. Retry: ${orderLink(o)}`,
@@ -166,7 +173,7 @@ export function sendOrderShipped(o: EmailOrder, s: { carrier: string | null; tra
     p(`Good news, ${esc(o.customer_name.split(" ")[0])} — order <strong>${esc(o.order_number)}</strong> has been dispatched.`) +
       rows([["Courier", s.carrier], ["Tracking number", s.tracking_number]]) +
       (s.tracking_url ? btn(s.tracking_url, "Track your package") : btn(orderLink(o), "View order")) +
-      (o.payment_method === "cod" ? small(`Cash on delivery: please keep ${formatINR(o.grand_total)} ready.`) : ""),
+      (o.payment_method === "cod" ? small(`Cash on delivery: please keep ${formatINR(o.grand_total)} ready.`) : o.payment_method === "cod_advance" && o.payment_status === "cod_pending" ? small(`Balance on delivery: please keep ${formatINR(balanceDue(o))} ready (cash or UPI).`) : ""),
     `Order ${o.order_number} shipped via ${s.carrier ?? "courier"} ${s.tracking_number ?? ""}. ${s.tracking_url ?? orderLink(o)}`,
   );
 }
@@ -212,14 +219,14 @@ export async function sendAdminNewOrder(o: EmailOrder, adminOrderUrl: string) {
   if (!to.length) return;
   const res = await sendEmail({
     to,
-    subject: `🛒 New order ${o.order_number} — ${formatINR(o.grand_total)} (${o.payment_method === "cod" ? "COD" : "Prepaid"})`,
+    subject: `🛒 New order ${o.order_number} — ${formatINR(o.grand_total)} (${o.payment_method === "cod" ? "COD" : o.payment_method === "cod_advance" ? `Part COD, collect ${formatINR(balanceDue(o))}` : "Prepaid"})`,
     html: layout(
       `New order ${o.order_number}`,
       rows([
         ["Customer", o.customer_name],
         ["Email", o.email],
         ["Phone", o.phone],
-        ["Payment", o.payment_method === "cod" ? "Cash on delivery" : "Paid online"],
+        ["Payment", o.payment_method === "cod" ? "Cash on delivery" : o.payment_method === "cod_advance" ? `Advance ${formatINR(Number(o.advance_amount ?? 0))} paid online · collect ${formatINR(balanceDue(o))} on delivery` : "Paid online"],
         ["Ship to", `${o.shipping_address.city}, ${o.shipping_address.state} ${o.shipping_address.pincode}`],
       ]) +
         itemsTable(o) +

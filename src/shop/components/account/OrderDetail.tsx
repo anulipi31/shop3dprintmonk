@@ -3,7 +3,8 @@ import { Check, CircleCheck, Download, FileText } from "lucide-react";
 import { shopHref } from "@/shop/config";
 import { formatDeliveryRange } from "@/shop/lib/delivery";
 import { formatINR } from "@/shop/lib/money";
-import { customerCanCancel, ORDER_STATUS_LABEL, PAYMENT_STATUS_LABEL, statusTone, trackingStepLabel, TRACKING_STEPS } from "@/shop/lib/order-status";
+import { cashDueOnDelivery, onlineAmountDue } from "@/shop/lib/payment";
+import { customerCanCancel, ORDER_STATUS_LABEL, PAYMENT_STATUS_LABEL, paymentStatusLabel, statusTone, trackingStepLabel, TRACKING_STEPS } from "@/shop/lib/order-status";
 import type { OrderRow } from "@/shop/server/orders";
 import { publicShipments } from "@/shop/server/shipping/public";
 import { Badge, Notice, ProductPlaceholder, type Tone } from "../ui";
@@ -28,13 +29,13 @@ export function OrderDetail({ order: o, accessKey, justPlaced }: { order: OrderR
           <CircleCheck className="h-12 w-12 shrink-0 text-accent" />
           <div>
             <h2 className="text-2xl font-extrabold">Thank you, {o.customer_name.split(" ")[0]}! Your order is confirmed.</h2>
-            <p className="mt-1 text-ink-300">A confirmation has been sent to {o.email}. {o.payment_method === "cod" ? `Please keep ${formatINR(o.grand_total)} ready on delivery.` : "Your payment was successful."}</p>
+            <p className="mt-1 text-ink-300">A confirmation has been sent to {o.email}. {o.payment_method === "cod" ? `Please keep ${formatINR(o.grand_total)} ready on delivery.` : o.payment_method === "cod_advance" ? `Your advance of ${formatINR(o.advance_amount)} was received. Please keep ${formatINR(cashDueOnDelivery(o))} ready on delivery.` : "Your payment was successful."}</p>
           </div>
         </div>
       )}
       {o.status === "pending_payment" && (
         <Notice tone="warning">
-          <strong>Payment pending.</strong> Your items are reserved for a short while. Complete the payment to confirm this order — if money was debited, it will be confirmed automatically within a few minutes.
+          <strong>Payment pending.</strong> {o.payment_method === "cod_advance" ? `Pay the advance of ${formatINR(onlineAmountDue(o))} online; the remaining ${formatINR(Math.round((o.grand_total - o.advance_amount) * 100) / 100)} is paid on delivery. ` : ""}Your items are reserved for a short while. Complete the payment to confirm this order — if money was debited, it will be confirmed automatically within a few minutes.
         </Notice>
       )}
       {o.status === "cancelled" && <Notice tone="danger"><strong>This order was cancelled.</strong> {o.cancel_reason}</Notice>}
@@ -45,10 +46,10 @@ export function OrderDetail({ order: o, accessKey, justPlaced }: { order: OrderR
           <p className="text-sm text-muted">Placed {dt(o.created_at)}</p>
           <div className="mt-2 flex flex-wrap gap-2">
             <Badge tone={toneFor(o.status)}>{ORDER_STATUS_LABEL[o.status]}</Badge>
-            <Badge tone={toneFor(o.payment_status)}>{PAYMENT_STATUS_LABEL[o.payment_status]}</Badge>
+            <Badge tone={toneFor(o.payment_status)}>{paymentStatusLabel(o)}</Badge>
           </div>
         </div>
-        <OrderActions orderNumber={o.order_number} accessKey={accessKey} canPay={o.status === "pending_payment" && o.payment_method === "razorpay"} canCancel={customerCanCancel(o.status)} canReorder={o.status !== "pending_payment"} />
+        <OrderActions orderNumber={o.order_number} accessKey={accessKey} canPay={o.status === "pending_payment" && (o.payment_method === "razorpay" || o.payment_method === "cod_advance")} canCancel={customerCanCancel(o.status)} canReorder={o.status !== "pending_payment"} />
       </div>
 
       {!["cancelled", "refunded"].includes(o.status) && (
@@ -97,6 +98,12 @@ export function OrderDetail({ order: o, accessKey, justPlaced }: { order: OrderR
               {o.cod_fee > 0 && <Row k="COD fee" v={formatINR(o.cod_fee)} />}
               <div className="flex justify-between border-t border-line pt-2 text-base font-extrabold"><dt>Total</dt><dd>{formatINR(o.grand_total)}</dd></div>
               <Row k="Includes GST" v={formatINR(o.tax_total)} muted />
+              {o.payment_method === "cod_advance" && o.advance_amount > 0 && (
+                <>
+                  <Row k={o.status === "pending_payment" ? "Advance to pay online" : "Advance paid online"} v={formatINR(o.advance_amount)} />
+                  {cashDueOnDelivery(o) > 0 && <Row k="Balance due on delivery" v={formatINR(cashDueOnDelivery(o))} />}
+                </>
+              )}
             </dl>
             {o.refunds.length > 0 && <p className="mt-3 text-success">Refunded: {formatINR(o.refunds.reduce((s, r) => s + r.amount, 0))}</p>}
             {o.invoice_number && (

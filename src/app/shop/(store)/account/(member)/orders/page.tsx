@@ -5,7 +5,7 @@ import { Package, Truck } from "lucide-react";
 import { Badge, EmptyState, ProductPlaceholder, type Tone } from "@/shop/components/ui";
 import { shopHref } from "@/shop/config";
 import { formatINR } from "@/shop/lib/money";
-import { ORDER_STATUS_LABEL, PAYMENT_STATUS_LABEL, statusTone } from "@/shop/lib/order-status";
+import { ORDER_STATUS_LABEL, paymentStatusLabel, statusTone } from "@/shop/lib/order-status";
 import { noIndex } from "@/shop/seo";
 import { getCustomer } from "@/shop/server/auth/customer";
 import { listCustomerOrders } from "@/shop/server/orders";
@@ -44,7 +44,7 @@ export default async function OrdersPage() {
                   <div className="flex flex-wrap items-center gap-2 sm:flex-col sm:items-end">
                     <span className="font-bold">{formatINR(o.grand_total)}</span>
                     <Badge tone={statusTone(o.status) as Tone}>{ORDER_STATUS_LABEL[o.status]}</Badge>
-                    <span className="text-xs text-muted">{PAYMENT_STATUS_LABEL[o.payment_status]}</span>
+                    <span className="text-xs text-muted">{paymentStatusLabel(o)}</span>
                   </div>
                 </Link>
               </li>

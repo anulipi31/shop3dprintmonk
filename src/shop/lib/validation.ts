@@ -56,7 +56,7 @@ export const checkoutSchema = z
     gstin: gstinSchema,
     businessName: optional(160),
     shippingMethod: z.string().regex(/^[a-z0-9_-]{1,30}$/),
-    paymentMethod: z.enum(["razorpay", "cod"]),
+    paymentMethod: z.enum(["razorpay", "cod", "cod_advance"]),
     couponCode: optional(40),
     notes: optional(1000),
     createAccount: z.boolean().default(false),

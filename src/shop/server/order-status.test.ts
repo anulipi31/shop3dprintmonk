@@ -14,7 +14,7 @@ const state = vi.hoisted(() => ({
   rpcCalls: [] as { fn: string; args: Row }[],
   failRpc: false,
 }));
-const notify = vi.hoisted(() => ({ sendOrderDelivered: vi.fn(async () => ({ ok: true })), sendOrderShipped: vi.fn(async () => ({ ok: true })) }));
+const notify = vi.hoisted(() => ({ sendOrderDelivered: vi.fn(async () => ({ ok: true })), sendOrderShipped: vi.fn(async () => ({ ok: true })), sendOrderConfirmation: vi.fn(async () => ({ ok: true })), sendPaymentSuccess: vi.fn(async () => ({ ok: true })), sendAdminNewOrder: vi.fn(async () => ({ ok: true })) }));
 
 /** Minimal chainable stand-in for the supabase-js query builder (only what orders.ts uses here). */
 function query(table: string) {
@@ -128,6 +128,33 @@ describe("Mark delivered on a shipped COD order", () => {
     expect(lines.some((l) => l.includes("SO-261218-ABCDE") && l.includes(ID) && l.includes("assign invoice number"))).toBe(true);
     expect(lines.some((l) => l.includes("SO-261218-ABCDE") && l.includes("delivered email"))).toBe(true);
     log.mockRestore();
+  });
+});
+
+describe("partial COD (advance online, balance on delivery)", () => {
+  it("Mark delivered collects the balance: paid, invoice issued, one email", async () => {
+    Object.assign(state.order!, { payment_method: "cod_advance", advance_amount: "139.00" });
+    const o = await updateOrderStatus(ID, "delivered", "admin:Owner");
+    expect(o.payment_status).toBe("paid");
+    expect(o.paid_at).toBeTruthy();
+    expect(state.rpcCalls.filter((c) => c.fn === "shop_assign_invoice_number")).toHaveLength(1);
+    expect(notify.sendOrderDelivered).toHaveBeenCalledTimes(1);
+  });
+
+  it("confirming the advance by hand leaves the balance due on delivery (no invoice yet)", async () => {
+    Object.assign(state.order!, { status: "pending_payment", payment_status: "pending", payment_method: "cod_advance", advance_amount: "139.00" });
+    state.shipments = [];
+    const o = await updateOrderStatus(ID, "payment_confirmed", "admin:Owner");
+    expect(o.status).toBe("payment_confirmed");
+    expect(o.payment_status).toBe("cod_pending");
+    expect(o.paid_at).toBeNull();
+    expect(state.events[0]).toMatchObject({ status: "payment_confirmed", payment_status: "cod_pending" });
+    expect(state.rpcCalls.filter((c) => c.fn === "shop_assign_invoice_number")).toHaveLength(0);
+  });
+
+  it("can't skip the advance: an unpaid partial-COD order must have its payment confirmed first", async () => {
+    Object.assign(state.order!, { status: "pending_payment", payment_status: "pending", payment_method: "cod_advance" });
+    await expect(updateOrderStatus(ID, "processing", "admin:Owner")).rejects.toThrow(/Confirm the payment first/);
   });
 });
 

@@ -4,7 +4,8 @@ import { PageTitle } from "@/shop/components/admin/kit";
 import { Badge, type Tone } from "@/shop/components/ui";
 import { shopHref } from "@/shop/config";
 import { formatINR } from "@/shop/lib/money";
-import { ORDER_STATUS_LABEL, ORDER_STATUSES, PAYMENT_STATUS_LABEL, PAYMENT_STATUSES, statusTone, type OrderStatus, type PaymentStatus } from "@/shop/lib/order-status";
+import { ORDER_STATUS_LABEL, ORDER_STATUSES, PAYMENT_STATUS_LABEL, PAYMENT_STATUSES, statusTone, type OrderStatus, type PaymentStatus, paymentStatusLabel } from "@/shop/lib/order-status";
+import { methodShort } from "@/shop/lib/payment";
 import { requireAdminPage } from "@/shop/server/auth/admin";
 import { db } from "@/shop/server/db";
 
@@ -65,7 +66,7 @@ export default async function OrdersAdmin({ searchParams }: { searchParams: Prom
                 <td className="p-3">{o.customer_name}<span className="block text-xs text-muted">{o.email}</span></td>
                 <td className="p-3 text-muted">{(o.shipping_address as { city: string; pincode: string }).city} {(o.shipping_address as { pincode: string }).pincode}</td>
                 <td className="p-3"><Badge tone={statusTone(o.status) as Tone}>{ORDER_STATUS_LABEL[o.status as OrderStatus]}</Badge></td>
-                <td className="p-3"><Badge tone={statusTone(o.payment_status) as Tone}>{PAYMENT_STATUS_LABEL[o.payment_status as PaymentStatus]}</Badge><span className="block text-xs text-muted">{o.payment_method === "cod" ? "COD" : "Online"}</span></td>
+                <td className="p-3"><Badge tone={statusTone(o.payment_status) as Tone}>{paymentStatusLabel({ payment_method: o.payment_method, payment_status: o.payment_status as PaymentStatus })}</Badge><span className="block text-xs text-muted">{methodShort(o.payment_method)}</span></td>
                 <td className="p-3 text-right font-semibold">{formatINR(o.grand_total)}</td>
               </tr>
             ))}

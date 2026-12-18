@@ -69,6 +69,9 @@ export const paymentSettingsSchema = z.object({
   codEnabled: z.boolean().default(true),
   codFee: z.number().min(0).max(10000).default(49),
   codMaxOrderValue: z.number().min(0).default(5000),
+  /** Partial COD: the customer pays `partialCodAdvancePercent` % online and the rest in cash on delivery. */
+  partialCodEnabled: z.boolean().default(false),
+  partialCodAdvancePercent: z.number().int().min(10).max(90).default(50),
   /** Minutes an unpaid online order holds its stock before it is released. */
   pendingPaymentMinutes: z.number().int().min(10).max(1440).default(45),
 });

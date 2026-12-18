@@ -9,7 +9,8 @@ import { Badge, type Tone } from "@/shop/components/ui";
 import { shopHref } from "@/shop/config";
 import { formatDeliveryRange } from "@/shop/lib/delivery";
 import { formatINR } from "@/shop/lib/money";
-import { ORDER_STATUS_LABEL, PAYMENT_STATUS_LABEL, statusTone } from "@/shop/lib/order-status";
+import { ORDER_STATUS_LABEL, PAYMENT_STATUS_LABEL, paymentStatusLabel, statusTone } from "@/shop/lib/order-status";
+import { advanceReceived, amountReceived, cashDueOnDelivery, methodLabel } from "@/shop/lib/payment";
 import { can, requireAdminPage } from "@/shop/server/auth/admin";
 import { shopIntegrations } from "@/shop/server/env";
 import { getOrderById } from "@/shop/server/orders";
@@ -34,8 +35,8 @@ export default async function AdminOrder({ params }: { params: Promise<{ id: str
       <Link href={shopHref("/admin/orders")} className="mb-3 inline-flex items-center gap-1 text-sm font-semibold text-accent-ink"><ArrowLeft className="h-4 w-4" /> Orders</Link>
       <PageTitle
         title={`Order ${o.order_number}`}
-        subtitle={<>Placed {dt(o.created_at)} · {o.payment_method === "cod" ? "Cash on delivery" : "Online payment"}{o.coupon_code ? ` · Coupon ${o.coupon_code}` : ""}</>}
-        actions={<><Badge tone={statusTone(o.status) as Tone}>{ORDER_STATUS_LABEL[o.status]}</Badge><Badge tone={statusTone(o.payment_status) as Tone}>{PAYMENT_STATUS_LABEL[o.payment_status]}</Badge></>}
+        subtitle={<>Placed {dt(o.created_at)} · {methodLabel(o.payment_method)}{o.coupon_code ? ` · Coupon ${o.coupon_code}` : ""}</>}
+        actions={<><Badge tone={statusTone(o.status) as Tone}>{ORDER_STATUS_LABEL[o.status]}</Badge><Badge tone={statusTone(o.payment_status) as Tone}>{paymentStatusLabel(o)}</Badge></>}
       />
       <div className="grid items-start gap-6 xl:grid-cols-[1fr_400px]">
         <div className="space-y-6">
@@ -102,6 +103,13 @@ export default async function AdminOrder({ params }: { params: Promise<{ id: str
                 {o.payments.map((p) => <li key={p.id}>{p.provider} · {p.provider_payment_id ?? p.provider_order_id} · {p.method ?? "—"} · <strong>{p.status}</strong> · {formatINR(p.amount)}{p.error_description ? ` · ${p.error_description}` : ""}</li>)}
               </ul>
             )}
+            {o.payment_method === "cod_advance" && (
+              <p className="mt-2">
+                <strong>Partial COD</strong> · advance {formatINR(o.advance_amount)} online
+                {advanceReceived(o) ? " (received)" : " (not paid yet)"} · balance {formatINR(Math.round((o.grand_total - o.advance_amount) * 100) / 100)}
+                {cashDueOnDelivery(o) > 0 ? <> · <strong>collect {formatINR(cashDueOnDelivery(o))} in cash on delivery</strong></> : o.paid_at ? <> · collected {dt(o.paid_at)}</> : null}
+              </p>
+            )}
             {recorded ? (
               <p className="mt-2">
                 <strong>{o.payment_method === "cod" ? "Cash on delivery" : "Recorded manually"}</strong> · {formatINR(o.grand_total)} · <strong>paid</strong>
@@ -131,6 +139,7 @@ export default async function AdminOrder({ params }: { params: Promise<{ id: str
           paymentStatus={o.payment_status}
           paymentMethod={o.payment_method}
           grandTotal={o.grand_total}
+          received={amountReceived(o)}
           refunded={refunded}
           invoiceNumber={o.invoice_number}
           needsReview={o.needs_review}

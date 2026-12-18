@@ -379,7 +379,7 @@ create table if not exists public.shop_orders (
   customer_name       text not null,
   status              shop_order_status not null default 'pending_payment',
   payment_status      shop_payment_status not null default 'pending',
-  payment_method      text not null check (payment_method in ('razorpay', 'cod')),
+  payment_method      text not null check (payment_method in ('razorpay', 'cod', 'cod_advance')),
   shipping_address    jsonb not null,
   billing_address     jsonb not null,
   gstin               text,
@@ -414,6 +414,18 @@ create index if not exists shop_orders_created_idx on public.shop_orders (create
 create index if not exists shop_orders_customer_idx on public.shop_orders (customer_id, created_at desc);
 create index if not exists shop_orders_status_idx on public.shop_orders (status, created_at desc);
 create index if not exists shop_orders_payment_idx on public.shop_orders (payment_status, created_at desc);
+
+-- Partial cash on delivery ('cod_advance'): part paid online up front, the balance in cash on delivery.
+-- Added after the table so existing databases pick it up when this file is re-run.
+alter table public.shop_orders add column if not exists advance_amount numeric(12,2) not null default 0;
+do $$ begin
+  alter table public.shop_orders drop constraint if exists shop_orders_payment_method_check;
+  alter table public.shop_orders add constraint shop_orders_payment_method_check
+    check (payment_method in ('razorpay', 'cod', 'cod_advance'));
+  alter table public.shop_orders drop constraint if exists shop_orders_advance_check;
+  alter table public.shop_orders add constraint shop_orders_advance_check
+    check (advance_amount >= 0 and advance_amount <= grand_total and (payment_method = 'cod_advance' or advance_amount = 0));
+end $$;
 create index if not exists shop_orders_email_idx on public.shop_orders (lower(email));
 
 create table if not exists public.shop_order_items (
@@ -624,7 +636,7 @@ begin
     status, payment_status, payment_method, shipping_address, billing_address, gstin, business_name,
     shipping_method, shipping_method_label, estimated_delivery_from, estimated_delivery_to,
     subtotal, discount_total, shipping_total, cod_fee, tax_total, grand_total, prices_include_tax, tax_breakdown,
-    coupon_id, coupon_code, notes, ip_hash
+    coupon_id, coupon_code, notes, ip_hash, advance_amount
   ) values (
     p_order->>'order_number', p_order->>'idempotency_key', p_order->>'access_key', p_order->>'owner_key', v_customer,
     p_order->>'email', p_order->>'phone', p_order->>'customer_name',
@@ -635,7 +647,8 @@ begin
     (p_order->>'subtotal')::numeric, (p_order->>'discount_total')::numeric, (p_order->>'shipping_total')::numeric,
     (p_order->>'cod_fee')::numeric, (p_order->>'tax_total')::numeric, (p_order->>'grand_total')::numeric,
     coalesce((p_order->>'prices_include_tax')::boolean, true), coalesce(p_order->'tax_breakdown', '{}'::jsonb),
-    nullif(p_order->>'coupon_id', '')::uuid, nullif(p_order->>'coupon_code', ''), nullif(p_order->>'notes', ''), p_order->>'ip_hash'
+    nullif(p_order->>'coupon_id', '')::uuid, nullif(p_order->>'coupon_code', ''), nullif(p_order->>'notes', ''), p_order->>'ip_hash',
+    coalesce((p_order->>'advance_amount')::numeric, 0)
   ) returning id into v_order_id;
 
   for v_item in select value from jsonb_array_elements(p_items) loop
@@ -726,12 +739,32 @@ begin
     set provider_payment_id = excluded.provider_payment_id, status = 'captured', method = excluded.method,
         raw = excluded.raw, amount = excluded.amount, error_code = null, error_description = null;
 
-  if v_order.payment_status = 'paid' then
+  if v_order.payment_status = 'paid'
+     or (v_order.payment_method = 'cod_advance' and v_order.payment_status not in ('pending', 'failed')) then
     return jsonb_build_object('transitioned', false, 'order_number', v_order.order_number);
   end if;
 
   -- Payment arrived after the unpaid order had expired: keep the money, flag for review.
   v_late := v_order.stock_released or v_order.status = 'cancelled';
+
+  -- Partial COD: the online payment is only the advance. The balance stays due in cash
+  -- ('cod_pending') and the order becomes fully paid when it is delivered.
+  if v_order.payment_method = 'cod_advance' then
+    update shop_orders
+       set payment_status = 'cod_pending',
+           status = case when status in ('pending_payment', 'cancelled') then 'payment_confirmed'::shop_order_status else status end,
+           needs_review = needs_review or v_late or abs(p_amount - advance_amount) > 0.01,
+           cancelled_at = case when v_late then null else cancelled_at end
+     where id = p_order_id;
+    update shop_products p set sold_count = sold_count + i.qty
+      from (select product_id, sum(quantity) qty from shop_order_items where order_id = p_order_id and product_id is not null group by product_id) i
+     where p.id = i.product_id;
+    insert into shop_order_events (order_id, status, payment_status, note, actor)
+    values (p_order_id, 'payment_confirmed', 'cod_pending',
+            case when v_late then 'Advance received after the order expired — stock must be re-checked'
+                 else 'Advance payment of ₹' || p_amount || ' received — balance due on delivery' end, 'system');
+    return jsonb_build_object('transitioned', true, 'order_number', v_order.order_number, 'late', v_late, 'advance', true);
+  end if;
 
   update shop_orders
      set payment_status = 'paid',

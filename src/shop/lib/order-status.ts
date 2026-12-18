@@ -69,9 +69,17 @@ export const shipmentStatusWhenOrderShipped = (picked: string) => (picked === "p
 
 /**
  * Label for a step of the customer's order timeline. For cash on delivery the first step isn't a
- * payment: it reads "Order confirmed · pay on delivery" until the cash is collected.
+ * payment: it reads "Order confirmed · pay on delivery" until the cash is collected. For partial COD
+ * it reads "Advance paid · rest on delivery" until the balance is collected.
  */
 export function trackingStepLabel(step: OrderStatus, order: { payment_method: string; payment_status: PaymentStatus }): string {
   if (step === "payment_confirmed" && order.payment_method === "cod") return order.payment_status === "paid" ? "Payment received" : "Order confirmed · pay on delivery";
+  if (step === "payment_confirmed" && order.payment_method === "cod_advance") return order.payment_status === "cod_pending" ? "Advance paid · rest on delivery" : ORDER_STATUS_LABEL[step];
   return ORDER_STATUS_LABEL[step];
+}
+
+/** Payment status label for one order: partial-COD orders awaiting the balance read "Advance paid · balance on delivery". */
+export function paymentStatusLabel(order: { payment_method: string; payment_status: PaymentStatus }): string {
+  if (order.payment_method === "cod_advance" && order.payment_status === "cod_pending") return "Advance paid · balance on delivery";
+  return PAYMENT_STATUS_LABEL[order.payment_status];
 }

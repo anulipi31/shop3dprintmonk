@@ -11,7 +11,7 @@ import { Btn, F, inputCls, ResultNote, Toggle, useAdminAction } from "./kit";
 type Shipment = { id: string; carrier: string | null; tracking_number: string | null; tracking_url: string | null; status: string };
 
 export function OrderAdminPanel(props: {
-  orderId: string; status: OrderStatus; paymentStatus: string; paymentMethod: string; grandTotal: number; refunded: number; invoiceNumber: string | null;
+  orderId: string; status: OrderStatus; paymentStatus: string; paymentMethod: string; grandTotal: number; received: number; refunded: number; invoiceNumber: string | null;
   needsReview: boolean; shipments: Shipment[]; canRefund: boolean; shiprocket: boolean; delhivery: boolean;
 }) {
   const a = useAdminAction();
@@ -29,9 +29,10 @@ export function OrderAdminPanel(props: {
     setSeenShipKey(shipKey);
     setShip(shipForm());
   }
-  const [refund, setRefund] = useState({ amount: String(Math.max(0, props.grandTotal - props.refunded)), reason: "", restock: false });
+  const [refund, setRefund] = useState({ amount: String(Math.max(0, props.received - props.refunded)), reason: "", restock: false });
   const [cancel, setCancel] = useState({ reason: "", refund: true, restock: true });
-  const paid = ["paid", "partially_refunded"].includes(props.paymentStatus);
+  // Money received so far: the whole total, or for partial COD just the advance until the balance is collected.
+  const paid = props.received - props.refunded > 0;
 
   return (
     <div className="space-y-5">
@@ -49,7 +50,7 @@ export function OrderAdminPanel(props: {
         <p className="mt-1 text-sm text-muted">Currently <strong>{ORDER_STATUS_LABEL[props.status]}</strong>. Customers are emailed when an order ships or is delivered.</p>
         <div className="mt-3 flex flex-wrap gap-2">
           {next.map((s) => (
-            <Btn key={s} variant={s === "shipped" || s === "delivered" ? "accent" : "outline"} pending={a.pending} onClick={() => a.run(() => orderStatusAction(props.orderId, s), { confirm: s === "payment_confirmed" && props.paymentMethod === "razorpay" ? "Confirm payment manually? Only do this if you've verified the money was received." : undefined })}>
+            <Btn key={s} variant={s === "shipped" || s === "delivered" ? "accent" : "outline"} pending={a.pending} onClick={() => a.run(() => orderStatusAction(props.orderId, s), { confirm: s === "payment_confirmed" && props.paymentMethod === "razorpay" ? "Confirm payment manually? Only do this if you've verified the money was received." : s === "payment_confirmed" && props.paymentMethod === "cod_advance" ? "Confirm the advance manually? Only do this if you've verified the advance was received. The balance is still collected on delivery." : undefined })}>
               {s === "payment_confirmed" ? "Confirm payment" : `Mark ${ORDER_STATUS_LABEL[s].toLowerCase()}`}
             </Btn>
           ))}
@@ -89,10 +90,10 @@ export function OrderAdminPanel(props: {
         )}
       </section>
 
-      {props.canRefund && paid && props.grandTotal - props.refunded > 0 && (
+      {props.canRefund && paid && (
         <section className="card p-5">
           <h2 className="font-bold">Refund</h2>
-          <p className="mt-1 text-sm text-muted">{props.paymentMethod === "razorpay" ? "Sent back to the customer's original payment method through Razorpay." : "COD: record the refund here after transferring the money (UPI / bank)."} Refunded so far: {formatINR(props.refunded)}.</p>
+          <p className="mt-1 text-sm text-muted">{props.paymentMethod === "razorpay" ? "Sent back to the customer's original payment method through Razorpay." : props.paymentMethod === "cod_advance" ? "Partial COD: up to the advance is sent back through Razorpay; anything above it (cash collected on delivery) is recorded here after you transfer it (UPI / bank)." : "COD: record the refund here after transferring the money (UPI / bank)."} Refunded so far: {formatINR(props.refunded)}.</p>
           <div className="mt-3 grid gap-3 sm:grid-cols-[140px_1fr]">
             <F label="Amount ₹"><input className={inputCls} inputMode="decimal" value={refund.amount} onChange={(e) => setRefund({ ...refund, amount: e.target.value })} /></F>
             <F label="Reason"><input className={inputCls} value={refund.reason} onChange={(e) => setRefund({ ...refund, reason: e.target.value })} placeholder="Damaged in transit, returned…" /></F>
@@ -108,7 +109,7 @@ export function OrderAdminPanel(props: {
           <F label="Reason (shown to the customer)" className="mt-3"><input className={inputCls} value={cancel.reason} onChange={(e) => setCancel({ ...cancel, reason: e.target.value })} /></F>
           <div className="mt-3 space-y-2">
             <Toggle label="Return items to stock" checked={cancel.restock} onChange={(v) => setCancel({ ...cancel, restock: v })} />
-            {paid && <Toggle label={`Refund the full ${formatINR(props.grandTotal - props.refunded)}`} checked={cancel.refund} onChange={(v) => setCancel({ ...cancel, refund: v })} />}
+            {paid && <Toggle label={`Refund the full ${formatINR(props.received - props.refunded)}`} checked={cancel.refund} onChange={(v) => setCancel({ ...cancel, refund: v })} />}
           </div>
           <Btn variant="danger" className="mt-3" pending={a.pending} onClick={() => a.run(() => cancelOrderAction(props.orderId, cancel), { confirm: "Cancel this order and notify the customer?" })}>Cancel order</Btn>
         </section>
