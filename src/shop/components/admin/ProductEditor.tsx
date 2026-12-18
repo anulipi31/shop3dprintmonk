@@ -3,13 +3,14 @@
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { ArrowDown, ArrowUp, Box, ExternalLink, GripVertical, ImagePlus, LoaderCircle, Plus, Trash2, Wand2 } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowUp, Box, ExternalLink, GripVertical, ImagePlus, LoaderCircle, Plus, Ruler, Trash2, Wand2 } from "lucide-react";
 import { shopHref } from "@/shop/config";
 import { slugify } from "@/shop/lib/slug";
 import { blankVariant, type EditorImage, type EditorProduct, type EditorVariant } from "@/shop/lib/product-editor";
 import type { CustomizationOption } from "@/shop/lib/types";
 import { saveProductAction } from "@/shop/server/admin/actions";
 import { Btn, F, inputCls, ResultNote, Toggle, useAdminAction } from "./kit";
+import { colourValues, GiftTags, MediaEditor, PreviewBuilder, SwatchEditor, uploadImage as upload } from "./ProductEditorExtras";
 
 export type { EditorImage, EditorProduct, EditorVariant };
 
@@ -20,23 +21,15 @@ const toLocalInput = (iso: string) => {
   return new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 };
 
-async function upload(file: File, folder: string): Promise<{ url: string; path: string }> {
-  const fd = new FormData();
-  fd.append("file", file);
-  fd.append("folder", folder);
-  const res = await fetch(shopHref("/admin/api/upload"), { method: "POST", body: fd });
-  const data = (await res.json().catch(() => ({}))) as { url?: string; path?: string; error?: string };
-  if (!res.ok || !data.url) throw new Error(data.error ?? "Upload failed");
-  return { url: data.url, path: data.path! };
-}
-
-export function ProductEditor({ initial, categories, collections }: { initial: EditorProduct; categories: { id: string; name: string; depth: number }[]; collections: { id: string; name: string }[] }) {
+export function ProductEditor({ initial, categories, collections, gift }: { initial: EditorProduct; categories: { id: string; name: string; depth: number }[]; collections: { id: string; name: string }[]; gift: { recipients: string[]; occasions: string[]; enabled: boolean } }) {
   const router = useRouter();
   const [p, setP] = useState<EditorProduct>(() => ({ ...initial, publishAt: toLocalInput(initial.publishAt) }));
   const [uploading, setUploading] = useState<string | null>(null);
   const [uploadErr, setUploadErr] = useState<string | null>(null);
   const [axisValues, setAxisValues] = useState<Record<string, string>>({});
   const [dragIdx, setDragIdx] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [showSizes, setShowSizes] = useState(() => initial.variants.some((v) => v.lengthMm || v.widthMm || v.heightMm || v.sizeReferenceUrl));
   const a = useAdminAction();
   const set = <K extends keyof EditorProduct>(k: K, v: EditorProduct[K]) => setP((x) => ({ ...x, [k]: v }));
   const fe = a.fields;
@@ -113,6 +106,11 @@ export function ProductEditor({ initial, categories, collections }: { initial: E
         </Card>
 
         <Card title="Photos & 3D model" subtitle="First photo is the thumbnail. Drag or use the arrows to reorder. JPG/PNG/WebP/AVIF up to 10 MB.">
+          {p.images.length === 0 && (
+            <p role="status" className="mb-3 flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm font-semibold text-amber-900">
+              <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" /> No photos – shows a placeholder
+            </p>
+          )}
           <ul className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             {p.images.map((img, i) => (
               <li key={img.url} draggable onDragStart={() => setDragIdx(i)} onDragOver={(e) => e.preventDefault()} onDrop={() => { if (dragIdx != null) moveImage(dragIdx, i); setDragIdx(null); }} className={`rounded-xl border bg-white p-2 ${i === 0 ? "border-accent" : "border-line"}`}>
@@ -157,6 +155,11 @@ export function ProductEditor({ initial, categories, collections }: { initial: E
           </div>
         </Card>
 
+        <Card title="Videos & printing timelapse" subtitle={`Short MP4/WebM clips (up to 40 MB, max 6). They play muted on hover in the gallery — never with sound by themselves. Keep clips 5–20 seconds.`}>
+          <MediaEditor value={p.media} onChange={(fn) => setP((x) => ({ ...x, media: fn(x.media) }))} onBusy={setBusy} />
+          {fe.media && <p className="field-error">{fe.media}</p>}
+        </Card>
+
         <Card title="Pricing, variants & stock" subtitle="Prices include GST. Every variant has its own SKU, price and stock.">
           <div className="mb-4 rounded-xl bg-paper p-4">
             <F label="Variant options" hint="e.g. Size, Color, Material — leave empty for a single-variant product"><input className={inputCls} value={p.optionNames.join(", ")} onChange={(e) => set("optionNames", e.target.value.split(",").map((s) => s.trim()).filter(Boolean).slice(0, 3))} /></F>
@@ -167,10 +170,13 @@ export function ProductEditor({ initial, categories, collections }: { initial: E
               </div>
             )}
           </div>
+          <div className="mb-2 flex justify-end">
+            <Toggle label="Sizes & size photos per variant" checked={showSizes} onChange={setShowSizes} />
+          </div>
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[880px] text-sm">
+            <table className={`w-full text-sm ${showSizes ? "min-w-[1180px]" : "min-w-[880px]"}`}>
               <thead className="text-left text-xs uppercase text-muted">
-                <tr>{p.optionNames.map((n) => <th key={n} className="p-1.5">{n}</th>)}<th className="p-1.5">SKU</th><th className="p-1.5">Price ₹</th><th className="p-1.5">Sale ₹</th><th className="p-1.5">Stock</th><th className="p-1.5">Low at</th><th className="p-1.5">Weight g</th><th className="p-1.5">Track</th><th className="p-1.5">Active</th><th /></tr>
+                <tr>{p.optionNames.map((n) => <th key={n} className="p-1.5">{n}</th>)}<th className="p-1.5">SKU</th><th className="p-1.5">Price ₹</th><th className="p-1.5">Sale ₹</th><th className="p-1.5">Stock</th><th className="p-1.5">Low at</th><th className="p-1.5">Weight g</th>{showSizes && <><th className="p-1.5">L × W × H mm</th><th className="p-1.5">Size photo</th></>}<th className="p-1.5">Track</th><th className="p-1.5">Active</th><th /></tr>
               </thead>
               <tbody>
                 {p.variants.map((v, i) => (
@@ -182,6 +188,28 @@ export function ProductEditor({ initial, categories, collections }: { initial: E
                     <td className="p-1.5"><input className="input w-20 py-1.5 text-sm" inputMode="numeric" value={v.stock} onChange={(e) => setVariant(i, { stock: e.target.value })} aria-label="Stock" /></td>
                     <td className="p-1.5"><input className="input w-16 py-1.5 text-sm" inputMode="numeric" value={v.lowStockThreshold} onChange={(e) => setVariant(i, { lowStockThreshold: e.target.value })} aria-label="Low-stock threshold" /></td>
                     <td className="p-1.5"><input className="input w-20 py-1.5 text-sm" inputMode="decimal" value={v.weightG} onChange={(e) => setVariant(i, { weightG: e.target.value })} aria-label="Weight" /></td>
+                    {showSizes && (
+                      <>
+                        <td className="p-1.5">
+                          <span className="flex gap-1">
+                            {(["lengthMm", "widthMm", "heightMm"] as const).map((k) => <input key={k} className="input w-16 py-1.5 text-sm" inputMode="decimal" value={v[k]} onChange={(e) => setVariant(i, { [k]: e.target.value })} aria-label={`${k.replace("Mm", "")} in mm`} placeholder={k[0].toUpperCase()} />)}
+                          </span>
+                        </td>
+                        <td className="p-1.5">
+                          {v.sizeReferenceUrl ? (
+                            <span className="flex items-center gap-1">
+                              <a href={v.sizeReferenceUrl} target="_blank" rel="noopener" className="relative block h-9 w-9 overflow-hidden rounded border border-line"><Image src={v.sizeReferenceUrl} alt="Size reference" fill sizes="36px" className="object-cover" /></a>
+                              <button type="button" onClick={() => setVariant(i, { sizeReferenceUrl: "" })} className="rounded p-1 text-muted hover:text-danger" aria-label="Remove size photo"><Trash2 className="h-3.5 w-3.5" /></button>
+                            </span>
+                          ) : (
+                            <label className="flex cursor-pointer items-center gap-1 text-xs font-semibold text-accent-ink" title="Photo of the product next to a hand, coin or ruler">
+                              <Ruler className="h-4 w-4" aria-hidden="true" /> Upload
+                              <input type="file" accept="image/jpeg,image/png,image/webp,image/avif" className="sr-only" onChange={async (e) => { const f = e.target.files?.[0]; e.target.value = ""; if (!f) return; setBusy(true); try { setVariant(i, { sizeReferenceUrl: (await upload(f, "sizes")).url }); } catch (x) { setUploadErr(x instanceof Error ? x.message : "Upload failed"); } setBusy(false); }} />
+                            </label>
+                          )}
+                        </td>
+                      </>
+                    )}
                     <td className="p-2.5"><input type="checkbox" className="h-4 w-4" checked={v.trackInventory} onChange={(e) => setVariant(i, { trackInventory: e.target.checked })} aria-label="Track inventory" /></td>
                     <td className="p-2.5"><input type="checkbox" className="h-4 w-4" checked={v.isActive} onChange={(e) => setVariant(i, { isActive: e.target.checked })} aria-label="Active" /></td>
                     <td className="p-1.5"><button type="button" disabled={p.variants.length === 1} onClick={() => setP((x) => ({ ...x, variants: x.variants.filter((_, n) => n !== i) }))} className="rounded p-2 text-muted hover:text-danger disabled:opacity-30" aria-label="Remove variant"><Trash2 className="h-4 w-4" /></button></td>
@@ -192,6 +220,13 @@ export function ProductEditor({ initial, categories, collections }: { initial: E
           </div>
           <Btn variant="outline" className="mt-3" onClick={() => setP((x) => ({ ...x, variants: [...x.variants, { ...blankVariant(), price: x.variants[0]?.price ?? "" }] }))}><Plus className="h-4 w-4" /> Add variant</Btn>
           {fe.variants && <p className="field-error">{fe.variants}</p>}
+          {p.optionNames.some((n) => /colou?r|shade|finish/i.test(n)) && (
+            <div className="mt-6">
+              <h3 className="text-sm font-bold">Colour swatches</h3>
+              <p className="mb-2 text-xs text-muted">Pick a colour or upload a small swatch photo (e.g. silk or marble filament). The colour name stays as the label for screen readers.</p>
+              <SwatchEditor values={colourValues(p.optionNames, p.variants)} swatches={p.swatches} onChange={(s) => set("swatches", s)} onBusy={setBusy} />
+            </div>
+          )}
         </Card>
 
         <Card title="3D printing details">
@@ -220,7 +255,7 @@ export function ProductEditor({ initial, categories, collections }: { initial: E
         </Card>
 
         <Card title="Personalisation options" subtitle="Customers fill these in before adding to cart. Surcharges are added to the price on the server.">
-          <CustomizationBuilder value={p.customization} onChange={(v) => set("customization", v)} />
+          <CustomizationBuilder value={p.customization} onChange={(v) => set("customization", v)} images={p.images} />
           {fe.customization && <p className="field-error">{fe.customization}</p>}
         </Card>
 
@@ -248,6 +283,12 @@ export function ProductEditor({ initial, categories, collections }: { initial: E
             <F label="HSN code" error={fe.hsnCode}><input className={inputCls} inputMode="numeric" value={p.hsnCode} onChange={(e) => set("hsnCode", e.target.value)} /></F>
           </div>
         </Card>
+        <Card title="Gift finder" subtitle={gift.enabled ? "Shown on /gift-finder when it matches the shopper's picks." : "Tag now; switch the gift finder on in Store settings → Storefront features."}>
+          <div className="space-y-4">
+            <GiftTags label="Good for" options={gift.recipients} value={p.giftRecipients} onChange={(v) => set("giftRecipients", v)} />
+            <GiftTags label="Occasions" options={gift.occasions} value={p.giftOccasions} onChange={(v) => set("giftOccasions", v)} />
+          </div>
+        </Card>
         {collections.length > 0 && (
           <Card title="Collections">
             <div className="space-y-2">{collections.map((c) => <Toggle key={c.id} label={c.name} checked={p.collectionIds.includes(c.id)} onChange={(on) => set("collectionIds", on ? [...p.collectionIds, c.id] : p.collectionIds.filter((x) => x !== c.id))} />)}</div>
@@ -255,7 +296,7 @@ export function ProductEditor({ initial, categories, collections }: { initial: E
         )}
         <div className="card space-y-3 p-5">
           <ResultNote result={a.result} />
-          <Btn variant="accent" className="w-full" pending={a.pending || !!uploading} onClick={save}>Save product</Btn>
+          <Btn variant="accent" className="w-full" pending={a.pending || !!uploading || busy} onClick={save}>Save product</Btn>
           {p.id && p.status === "active" && <a href={shopHref(`/products/${p.slug}`)} target="_blank" rel="noopener" className="flex items-center justify-center gap-1 text-sm font-semibold text-accent-ink">View in store <ExternalLink className="h-3.5 w-3.5" /></a>}
         </div>
       </aside>
@@ -273,7 +314,7 @@ function Card({ title, subtitle, children }: { title: string; subtitle?: string;
   );
 }
 
-function CustomizationBuilder({ value, onChange }: { value: CustomizationOption[]; onChange: (v: CustomizationOption[]) => void }) {
+function CustomizationBuilder({ value, onChange, images }: { value: CustomizationOption[]; onChange: (v: CustomizationOption[]) => void; images: EditorImage[] }) {
   const upd = (i: number, patch: Partial<CustomizationOption>) => onChange(value.map((o, n) => (n === i ? ({ ...o, ...patch } as CustomizationOption) : o)));
   const add = (type: CustomizationOption["type"]) => {
     const id = `opt_${value.length + 1}`;
@@ -292,6 +333,7 @@ function CustomizationBuilder({ value, onChange }: { value: CustomizationOption[
             {o.type !== "select" && <F label="Surcharge ₹"><input className="input w-24 py-2 text-sm" inputMode="decimal" value={o.priceDelta} onChange={(e) => upd(i, { priceDelta: Number(e.target.value) || 0 } as Partial<CustomizationOption>)} /></F>}
             <button type="button" onClick={() => onChange(value.filter((_, n) => n !== i))} className="rounded p-2 text-muted hover:text-danger" aria-label="Remove option"><Trash2 className="h-4 w-4" /></button>
           </div>
+          {o.type === "text" && <PreviewBuilder value={o.preview} onChange={(pv) => upd(i, { preview: pv } as Partial<CustomizationOption>)} images={images} sample={o.placeholder || o.label} />}
           {o.type === "select" && (
             <div className="mt-3 space-y-2">
               {o.choices.map((c, ci) => (

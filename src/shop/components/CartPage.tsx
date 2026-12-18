@@ -107,7 +107,7 @@ export function CouponBox({ cart, onChange }: { cart: PublicCart; onChange?: (c:
   if (cart.couponCode)
     return (
       <div className={`flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-sm ${cart.couponApplied ? "bg-emerald-50 text-emerald-900" : "bg-amber-50 text-amber-950"}`}>
-        <span className="flex items-center gap-2"><Tag className="h-4 w-4" /> <strong>{cart.couponCode}</strong> {cart.couponApplied ? "applied" : `— ${cart.couponError}`}</span>
+        <span className="flex items-center gap-2"><Tag className="h-4 w-4" /> <strong>{cart.couponCode}</strong> {cart.couponApplied ? "applied" : `— ${cart.couponNotice ?? cart.couponError}`}</span>
         <button type="button" onClick={() => apply(true)} disabled={busy} className="rounded-full p-1 hover:bg-black/5" aria-label="Remove coupon"><X className="h-4 w-4" /></button>
       </div>
     );
@@ -128,7 +128,8 @@ export function SummaryRows({ cart, shippingKnown = false }: { cart: PublicCart;
   return (
     <dl className="space-y-2 text-sm">
       <div className="flex justify-between"><dt className="text-muted">Subtotal ({cart.itemCount} item{cart.itemCount === 1 ? "" : "s"})</dt><dd>{formatINR(t.subtotal)}</dd></div>
-      {t.discountTotal > 0 && <div className="flex justify-between text-success"><dt>Discount</dt><dd>−{formatINR(t.discountTotal)}</dd></div>}
+      {cart.bundles.map((b) => <div key={b.name} className="flex justify-between text-success"><dt>Bundle: {b.name}</dt><dd>−{formatINR(b.discount)}</dd></div>)}
+      {t.discountTotal - t.bundleDiscount > 0.004 && <div className="flex justify-between text-success"><dt>{cart.bundles.length ? "Coupon discount" : "Discount"}</dt><dd>−{formatINR(Math.round((t.discountTotal - t.bundleDiscount) * 100) / 100)}</dd></div>}
       <div className="flex justify-between"><dt className="text-muted">Shipping</dt><dd>{t.shippingTotal === 0 ? <span className="font-semibold text-success">Free</span> : shippingKnown ? formatINR(t.shippingTotal) : `from ${formatINR(t.shippingTotal)}`}</dd></div>
       {t.codFee > 0 && <div className="flex justify-between"><dt className="text-muted">Cash on delivery fee</dt><dd>{formatINR(t.codFee)}</dd></div>}
       <div className="flex justify-between border-t border-line pt-3 text-base font-extrabold"><dt>Total</dt><dd>{formatINR(t.grandTotal)}</dd></div>

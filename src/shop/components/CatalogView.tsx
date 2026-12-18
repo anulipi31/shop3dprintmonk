@@ -38,6 +38,7 @@ export async function CatalogView({
   searchParams,
   scope = {},
   categoriesNav,
+  intro,
 }: {
   title: string;
   description?: string | null;
@@ -47,6 +48,8 @@ export async function CatalogView({
   searchParams: SearchParams;
   scope?: Pick<CatalogParams, "categoryIds" | "collectionId">;
   categoriesNav?: { slug: string; name: string; href: string; active: boolean }[];
+  /** Optional extra line under the heading (e.g. a gift-finder link). */
+  intro?: React.ReactNode;
 }) {
   const params = { ...parseCatalogParams(searchParams), ...scope, perPage: 24 };
   const [result, materials] = await Promise.all([listProducts(params), getMaterials()]);
@@ -74,6 +77,7 @@ export async function CatalogView({
         <p className="eyebrow">{eyebrow}</p>
         <h1 className="h-section mt-2">{params.q ? <>Results for “{params.q}”</> : title}</h1>
         {description && !params.q && <p className="lead mt-3">{description}</p>}
+        {intro && !params.q && <div className="mt-3">{intro}</div>}
       </header>
 
       <div className="mt-8 grid gap-10 lg:grid-cols-[240px_1fr]">

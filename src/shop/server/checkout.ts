@@ -2,7 +2,7 @@ import "server-only";
 import { generateReference } from "@/lib/reference";
 import { hashIp } from "@/lib/rate-limit";
 import { shopHref } from "@/shop/config";
-import { round2, toPaise } from "@/shop/lib/money";
+import { formatINR, round2, toPaise } from "@/shop/lib/money";
 import { advanceSplit, onlineAmountDue, type PaymentMethod } from "@/shop/lib/payment";
 import type { CheckoutInput } from "@/shop/lib/validation";
 import { getCustomer, registerCustomer, startCustomerSession } from "./auth/customer";
@@ -190,6 +190,12 @@ export async function placeOrder(input: CheckoutInput, ip: string): Promise<Plac
   }
   if (!placed) throw new ShopError("We couldn't place your order. Please try again.", 500);
   if (placed.duplicate) return resumePayment(placed.id);
+  if (t.bundles.length) {
+    // Internal note so the team can see where the discount came from.
+    await db().from("shop_order_events").insert({
+      order_id: placed.id, note: `Bundle discount: ${t.bundles.map((b) => `${b.name} (${formatINR(b.discount)}${b.sets > 1 ? `, ×${b.sets}` : ""})`).join(", ")}`, actor: "system", is_customer_visible: false,
+    }).then(() => {}, (e: unknown) => console.error("[shop] bundle note failed:", e));
+  }
 
   // Optional account creation during checkout (after the order is safely stored).
   if (input.createAccount && !customer && input.password) {

@@ -1,6 +1,6 @@
 import Image from "next/image";
 import Link from "next/link";
-import { ArrowRight, BadgePercent, Boxes, Paintbrush, ShieldCheck, Truck } from "lucide-react";
+import { ArrowRight, BadgePercent, Boxes, Gift, Paintbrush, ShieldCheck, Truck } from "lucide-react";
 import { shopHref } from "@/shop/config";
 import { HeroCarousel } from "@/shop/components/HeroCarousel";
 import { NewsletterForm } from "@/shop/components/NewsletterForm";
@@ -55,6 +55,19 @@ export default async function ShopHome() {
           ))}
         </ul>
       </section>
+
+      {settings.storefront.giftFinderEnabled && (
+        <section className="container-x pt-8">
+          <Link href={shopHref("/gift-finder")} className="group flex flex-wrap items-center gap-4 rounded-[var(--radius-card)] border border-accent/40 bg-accent/[0.06] p-5 transition hover:border-accent">
+            <span className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-accent text-ink-950"><Gift className="h-6 w-6" aria-hidden="true" /></span>
+            <span className="min-w-0 flex-1">
+              <span className="block font-bold">Looking for a gift?</span>
+              <span className="text-sm text-muted">Pick who it&apos;s for, the occasion and your budget — we&apos;ll suggest 3D printed gifts.</span>
+            </span>
+            <span className="inline-flex items-center gap-1 font-semibold text-accent-ink">Open gift finder <ArrowRight className="h-4 w-4 transition group-hover:translate-x-0.5" aria-hidden="true" /></span>
+          </Link>
+        </section>
+      )}
 
       {h.showCategories && categories.length > 0 && (
         <section className="container-x section pb-0">

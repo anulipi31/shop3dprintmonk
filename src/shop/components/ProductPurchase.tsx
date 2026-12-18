@@ -2,26 +2,24 @@
 
 import { useRouter } from "next/navigation";
 import { useMemo, useReducer, useState } from "react";
-import { Check, Heart, LoaderCircle, MapPin, PackageCheck, ShieldCheck, Truck } from "lucide-react";
+import Image from "next/image";
+import { Check, Heart, LoaderCircle, MapPin, PackageCheck, Ruler, ShieldCheck, Truck } from "lucide-react";
 import { shopHref } from "@/shop/config";
 import { PINCODE_RE } from "@/shop/lib/india";
 import { unengravableChars, unengravableMessage } from "@/shop/lib/customization";
 import { formatINR } from "@/shop/lib/money";
 import { initialPinCheck, pinCheckReducer, type PinResult } from "@/shop/lib/pin-check";
+import { formatDims, sizeRows } from "@/shop/lib/sizes";
+import { isColourAxis, swatchStyle } from "@/shop/lib/swatches";
 import type { CustomizationInput, ProductDetail, VariantView } from "@/shop/lib/types";
 import { track } from "@/lib/analytics";
 import { api, ApiError } from "./api";
 import { QuantityStepper } from "./CartDrawer";
+import { PersonalisationPreview } from "./PersonalisationPreview";
 import { useShop } from "./ShopProvider";
 import { Price } from "./ui";
 
-const COLOR_SWATCH: Record<string, string> = {
-  orange: "#ff6a13", "monk orange": "#ff6a13", charcoal: "#36302c", black: "#111", white: "#f5f5f5", grey: "#9ca3af", gray: "#9ca3af",
-  "silk gold": "#d4a73c", gold: "#d4a73c", "galaxy black": "#1e1b2e", blue: "#2563eb", red: "#dc2626", green: "#16a34a", rainbow: "conic-gradient(red,orange,yellow,green,blue,violet,red)",
-};
-const swatch = (v: string) => COLOR_SWATCH[v.toLowerCase()] ?? (v.toLowerCase().includes(" on ") ? COLOR_SWATCH[v.toLowerCase().split(" on ")[0]] : undefined);
-
-export function ProductPurchase({ product, compact = false, onAdded }: { product: ProductDetail; compact?: boolean; onAdded?: () => void }) {
+export function ProductPurchase({ product, compact = false, onAdded, livePreview = false }: { product: ProductDetail; compact?: boolean; onAdded?: () => void; livePreview?: boolean }) {
   const router = useRouter();
   const { addToCart, wishlist, toggleWishlist } = useShop();
   const firstAvailable = product.variants.find((v) => v.available) ?? product.variants[0];
@@ -30,6 +28,7 @@ export function ProductPurchase({ product, compact = false, onAdded }: { product
   const [qty, setQty] = useState(1);
   const [busy, setBusy] = useState<"cart" | "buy" | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [compare, setCompare] = useState(false);
 
   const variant: VariantView | undefined = useMemo(
     () => (product.axes.length ? product.variants.find((v) => product.axes.every((a) => v.options[a.name] === sel[a.name])) : product.variants[0]),
@@ -42,6 +41,12 @@ export function ProductPurchase({ product, compact = false, onAdded }: { product
     if (o.type === "checkbox") return s + (v === true ? o.priceDelta : 0);
     return s + (typeof v === "string" && v.trim() ? o.priceDelta : 0);
   }, 0);
+
+  const axisValues = (axis: string) => product.axes.find((a) => a.name === axis)?.values ?? [];
+  const allSwatches = (axis: string) => axisValues(axis).every((v) => swatchStyle(v, product.swatches));
+  const sizes = sizeRows(product.variants);
+  const dims = variant ? formatDims(variant.dimensionsMm) : null;
+  const previewFor = (o: ProductDetail["customization"][number]) => (livePreview && o.type === "text" && o.preview ? o.preview : null);
 
   const comboExists = (axis: string, value: string) =>
     product.variants.some((v) => v.options[axis] === value && product.axes.every((a) => a.name === axis || v.options[a.name] === sel[a.name]));
@@ -105,7 +110,26 @@ export function ProductPurchase({ product, compact = false, onAdded }: { product
               const active = sel[axis.name] === v;
               const exists = comboExists(axis.name, v);
               const avail = comboAvailable(axis.name, v);
-              const sw = /colou?r/i.test(axis.name) ? swatch(v) : undefined;
+              const colour = isColourAxis(axis.name);
+              const sw = colour ? swatchStyle(v, product.swatches) : null;
+              // Every value has a swatch → round swatch buttons; the name stays for screen readers and as a tooltip.
+              if (colour && allSwatches(axis.name))
+                return (
+                  <button
+                    key={v}
+                    type="button"
+                    onClick={() => pick(axis.name, v)}
+                    aria-pressed={active}
+                    title={avail ? v : `${v} (sold out)`}
+                    className={`relative h-11 w-11 rounded-full p-0.5 ring-offset-2 transition ${active ? "ring-2 ring-ink-900" : "ring-1 ring-line hover:ring-ink-300"} ${!exists ? "opacity-40" : ""}`}
+                  >
+                    <span className="relative block h-full w-full overflow-hidden rounded-full border border-black/10" style={{ background: sw!.background }} aria-hidden="true">
+                      {sw!.image && <Image src={sw!.image} alt="" fill sizes="44px" className="object-cover" />}
+                      {!avail && <span className="absolute left-1/2 top-0 h-full w-0.5 -translate-x-1/2 rotate-45 bg-white/90" />}
+                    </span>
+                    <span className="sr-only">{v}{!avail ? " (sold out)" : ""}</span>
+                  </button>
+                );
               return (
                 <button
                   key={v}
@@ -114,7 +138,7 @@ export function ProductPurchase({ product, compact = false, onAdded }: { product
                   aria-pressed={active}
                   className={`relative inline-flex h-10 items-center gap-2 rounded-full border px-4 text-sm font-medium transition ${active ? "border-ink-900 bg-ink-900 text-white" : "border-line bg-white hover:border-ink-300"} ${!avail ? "text-muted" : ""} ${!exists ? "opacity-50" : ""}`}
                 >
-                  {sw && <span className="h-4 w-4 rounded-full border border-black/10" style={{ background: sw }} aria-hidden="true" />}
+                  {sw && <span className="relative h-4 w-4 overflow-hidden rounded-full border border-black/10" style={{ background: sw.background }} aria-hidden="true">{sw.image && <Image src={sw.image} alt="" fill sizes="16px" className="object-cover" />}</span>}
                   <span className={!avail ? "line-through decoration-1" : ""}>{v}</span>
                   {!avail && <span className="sr-only">(sold out)</span>}
                 </button>
@@ -123,6 +147,41 @@ export function ProductPurchase({ product, compact = false, onAdded }: { product
           </div>
         </fieldset>
       ))}
+
+      {!compact && (dims || variant?.sizeReferenceUrl || sizes.length > 0) && (
+        <div className="space-y-2 text-sm">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            {dims && <span className="inline-flex items-center gap-1.5"><Ruler className="h-4 w-4 text-accent-ink" aria-hidden="true" /> Size: <strong>{dims}</strong></span>}
+            {variant?.sizeReferenceUrl && <a href={variant.sizeReferenceUrl} target="_blank" rel="noopener" className="font-semibold text-accent-ink underline">See it next to everyday objects</a>}
+            {sizes.length > 0 && (
+              <button type="button" aria-expanded={compare} aria-controls="size-compare" onClick={() => setCompare((c) => !c)} className="font-semibold text-accent-ink underline">
+                {compare ? "Hide size comparison" : "Compare sizes"}
+              </button>
+            )}
+          </div>
+          {compare && sizes.length > 0 && (
+            <div id="size-compare" className="overflow-x-auto rounded-xl border border-line">
+              <table className="w-full text-left text-sm">
+                <caption className="sr-only">Sizes of each option in millimetres</caption>
+                <thead className="bg-paper text-xs uppercase text-muted"><tr><th className="p-2">Option</th><th className="p-2">L × W × H</th><th className="p-2" aria-label="Relative size" /></tr></thead>
+                <tbody>
+                  {sizes.map((r) => {
+                    const longest = Math.max(...sizes.map((x) => Math.max(x.d?.length ?? 0, x.d?.width ?? 0, x.d?.height ?? 0)));
+                    const mine = Math.max(r.d?.length ?? 0, r.d?.width ?? 0, r.d?.height ?? 0);
+                    return (
+                      <tr key={r.id} className={`border-t border-line ${r.id === variant?.id ? "bg-accent/10 font-semibold" : ""}`}>
+                        <td className="p-2">{r.title}</td>
+                        <td className="whitespace-nowrap p-2">{r.dims}</td>
+                        <td className="w-1/3 p-2"><span className="block h-2 rounded-full bg-accent" style={{ width: `${Math.max(8, (mine / (longest || 1)) * 100)}%` }} aria-hidden="true" /></td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
 
       {product.customization.length > 0 && (
         <div className="space-y-4 rounded-2xl border border-accent/30 bg-accent/[0.04] p-4">
@@ -147,6 +206,18 @@ export function ProductPurchase({ product, compact = false, onAdded }: { product
                     });
                   }} aria-invalid={!!errors[o.id]} aria-describedby={errors[o.id] ? `c-${o.id}-err` : undefined} />
                   <p className="field-hint">{((custom[o.id] as string) ?? "").length}/{o.maxLength} characters{o.help ? ` · ${o.help}` : ""}</p>
+                  {previewFor(o) && (
+                    <div className="mt-2 max-w-[260px]">
+                      <PersonalisationPreview
+                        url={product.images[previewFor(o)!.image]?.url ?? product.images[0]?.url}
+                        preview={previewFor(o)!}
+                        text={((custom[o.id] as string) ?? "").trim() || o.placeholder || "Your text"}
+                        sizes="260px"
+                        label={`Preview of ${o.label.toLowerCase()} on the product`}
+                      />
+                      <p className="mt-1 text-xs text-muted">Preview only — the final print may differ slightly in size and position.</p>
+                    </div>
+                  )}
                 </>
               )}
               {o.type === "select" && (

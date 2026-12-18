@@ -8,6 +8,7 @@ import type { PaymentMethod } from "@/shop/lib/payment";
 import type { CartLineView, CustomizationInput } from "@/shop/lib/types";
 import { getCustomer } from "./auth/customer";
 import { randomToken, sha256 } from "./auth/crypto";
+import { bundlesForVariants } from "./bundles";
 import { resolveCoupon } from "./coupons";
 import { db, must, ShopError, shopConfigured } from "./db";
 import { onlinePaymentsAvailable, shopEnv } from "./env";
@@ -155,9 +156,12 @@ export async function getCartView(opts: { ownerKey?: string | null; shippingMeth
     else couponError = r.error;
   }
   const method = findMethod(settings, opts.shippingMethod);
+  const bundles = settings.storefront.bundlesEnabled ? await bundlesForVariants(priced.map((l) => l.variantId)).catch((e) => (console.error("[shop] bundles load failed:", e), [])) : [];
   const totals = computeTotals({
-    lines: priced.map((l) => ({ key: l.id, productId: l.productId, categoryIds: l.categoryIds, unitPrice: l.unitPrice, quantity: l.quantity, gstRate: l.gstRate })),
+    lines: priced.map((l) => ({ key: l.id, productId: l.productId, variantId: l.variantId, categoryIds: l.categoryIds, unitPrice: l.unitPrice, quantity: l.quantity, gstRate: l.gstRate })),
     coupon,
+    bundles,
+    bundlesStackWithCoupons: settings.storefront.bundlesStackWithCoupons,
     shipping: { id: method.id, label: method.label, rate: method.rate, freeAbove: method.freeAbove },
     paymentMethod: opts.paymentMethod ?? null,
     codFee: settings.payments.codFee,
@@ -166,7 +170,8 @@ export async function getCartView(opts: { ownerKey?: string | null; shippingMeth
     storeStateCode: stateCode(settings.store.state),
     destinationStateCode: opts.state ? stateCode(opts.state) : null,
   });
-  if (totals.coupon && !totals.coupon.applied) couponError = totals.coupon.message;
+  // A code that lost to a bigger bundle saving isn't an error (checkout continues without it).
+  if (totals.coupon && !totals.coupon.applied && !totals.coupon.superseded) couponError = totals.coupon.message;
   return {
     ownerKey,
     lines: active,

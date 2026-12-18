@@ -1,6 +1,10 @@
 import "server-only";
 import { cache } from "react";
+import { unstable_cache } from "next/cache";
 import { parseCustomizationOptions } from "@/shop/lib/customization";
+import { parseSwatches } from "@/shop/lib/swatches";
+import { matchesGift, type GiftQuery } from "@/shop/lib/gift-finder";
+import { isStorageUrl } from "@/shop/lib/url";
 import type { ProductCardData, ProductDetail, VariantView } from "@/shop/lib/types";
 import { db, must, shopConfigured } from "./db";
 
@@ -116,7 +120,10 @@ export const getMaterials = cache(async (): Promise<string[]> => {
   return [...new Set((data ?? []).map((r) => r.material as string))].sort();
 });
 
-type VariantRow = { id: string; sku: string; title: string; options: Record<string, string>; price: number; sale_price: number | null; stock: number; track_inventory: boolean; low_stock_threshold: number; is_active: boolean; sort_order: number };
+type VariantRow = {
+  id: string; sku: string; title: string; options: Record<string, string>; price: number; sale_price: number | null; stock: number; track_inventory: boolean; low_stock_threshold: number; is_active: boolean; sort_order: number;
+  length_mm?: number | null; width_mm?: number | null; height_mm?: number | null; size_reference_url?: string | null;
+};
 
 export function toVariantView(v: VariantRow): VariantView {
   const available = !v.track_inventory || v.stock > 0;
@@ -131,15 +138,19 @@ export function toVariantView(v: VariantRow): VariantView {
     trackInventory: v.track_inventory,
     available,
     lowStock: v.track_inventory && v.stock > 0 && v.stock <= v.low_stock_threshold,
+    dimensionsMm: v.length_mm != null || v.width_mm != null || v.height_mm != null ? { length: num(v.length_mm), width: num(v.width_mm), height: num(v.height_mm) } : null,
+    sizeReferenceUrl: v.size_reference_url && isStorageUrl(v.size_reference_url) ? v.size_reference_url : null,
   };
 }
 
 const PRODUCT_SELECT = `id, slug, name, short_description, description, status, publish_at, print_technology, material, finish, colors,
   length_mm, width_mm, height_mm, weight_g, hsn_code, gst_rate, specifications, customization, lead_time_days,
   is_featured, is_bestseller, is_new, tags, model_url, seo_title, seo_description, rating_avg, rating_count, updated_at,
+  option_swatches, gift_recipients, gift_occasions,
   category:shop_categories (id, slug, name, parent:shop_categories (slug, name)),
   images:shop_product_images (id, url, alt, width, height, sort_order),
-  variants:shop_variants (id, sku, title, options, price, sale_price, stock, track_inventory, low_stock_threshold, is_active, sort_order)`;
+  media:shop_product_media (id, kind, url, poster_url, title, sort_order),
+  variants:shop_variants (id, sku, title, options, price, sale_price, stock, track_inventory, low_stock_threshold, is_active, sort_order, length_mm, width_mm, height_mm, size_reference_url)`;
 
 /** Published product by slug (null if missing, draft, archived or scheduled for later). */
 export const getProduct = cache(async (slug: string): Promise<ProductDetail | null> => {
@@ -191,6 +202,13 @@ export function toProductDetail(p: Record<string, unknown>): ProductDetail {
     images: ((p.images as { id: string; url: string; alt: string | null; width: number | null; height: number | null; sort_order: number }[]) ?? [])
       .sort((a, b) => a.sort_order - b.sort_order)
       .map((i) => ({ id: i.id, url: i.url, alt: i.alt, width: i.width, height: i.height })),
+    media: ((p.media as { id: string; kind: "video" | "timelapse"; url: string; poster_url: string | null; title: string | null; sort_order: number }[]) ?? [])
+      .filter((m) => isStorageUrl(m.url))
+      .sort((a, b) => a.sort_order - b.sort_order)
+      .map((m) => ({ id: m.id, kind: m.kind, url: m.url, posterUrl: m.poster_url && isStorageUrl(m.poster_url) ? m.poster_url : null, title: m.title })),
+    swatches: parseSwatches(p.option_swatches),
+    giftRecipients: (p.gift_recipients as string[]) ?? [],
+    giftOccasions: (p.gift_occasions as string[]) ?? [],
     variants,
     axes: [...axesMap.entries()].map(([name, values]) => ({ name, values })),
     updatedAt: p.updated_at as string,
@@ -207,6 +225,43 @@ export async function getRelatedProducts(product: ProductDetail, limit = 8) {
     for (const m of more.items) if (m.id !== product.id && !related.some((r) => r.id === m.id)) related.push(m);
   }
   return related.slice(0, limit);
+}
+
+/** Product ids most often ordered together with this one (paid / fulfilled orders, last 365 days). Cached for an hour. */
+const alsoBoughtIds = unstable_cache(
+  async (productId: string): Promise<string[]> => {
+    const { data, error } = await db().rpc("shop_also_bought", { p_product_id: productId, p_limit: 8 });
+    if (error) {
+      console.error("[shop] also-bought:", error.message);
+      return [];
+    }
+    return ((data ?? []) as { product_id: string }[]).map((r) => r.product_id);
+  },
+  ["shop-also-bought"],
+  { revalidate: 3600 },
+);
+
+/**
+ * "Customers also bought": products from real orders first, topped up with same-category products
+ * (getRelatedProducts) so the row is never empty. `fromOrders` says whether any came from orders.
+ */
+export async function getAlsoBought(product: ProductDetail, limit = 4) {
+  const ids = await alsoBoughtIds(product.id).catch(() => [] as string[]);
+  const bought = ids.length ? (await getProductsByIds(ids)).filter((p) => p.id !== product.id) : [];
+  const fill = bought.length >= limit ? [] : (await getRelatedProducts(product)).filter((r) => !bought.some((b) => b.id === r.id));
+  return { products: [...bought, ...fill].slice(0, limit), fromOrders: bought.length > 0 };
+}
+
+/** Gift finder results: active products tagged for the recipient/occasion, within the budget. */
+export async function findGifts(q: GiftQuery, limit = 24) {
+  if (!shopConfigured()) return [];
+  const { data } = await db().from("shop_products").select("id, gift_recipients, gift_occasions").eq("status", "active").limit(2000);
+  const ids = ((data ?? []) as { id: string; gift_recipients: string[] | null; gift_occasions: string[] | null }[])
+    .filter((p) => matchesGift({ recipients: p.gift_recipients ?? [], occasions: p.gift_occasions ?? [] }, q))
+    .map((p) => p.id);
+  if (!ids.length) return [];
+  const { items } = await listProducts({ productIds: ids.slice(0, 500), minPrice: q.budget?.min, maxPrice: q.budget?.max, perPage: limit, sort: "popular" });
+  return items;
 }
 
 export async function getProductsByIds(ids: string[]) {

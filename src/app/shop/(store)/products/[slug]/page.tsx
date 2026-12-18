@@ -11,7 +11,10 @@ import { ReviewForm } from "@/shop/components/ReviewForm";
 import { Badge, Notice, Stars } from "@/shop/components/ui";
 import { PERSONALISED_NEEDS_ONLINE_PAYMENT } from "@/shop/lib/customization";
 import { breadcrumbJsonLd, productJsonLd, shopMetadata } from "@/shop/seo";
-import { getProduct, getRelatedProducts, getReviews } from "@/shop/server/catalog";
+import { getAlsoBought, getProduct, getRelatedProducts, getReviews } from "@/shop/server/catalog";
+import { bundlesForProduct } from "@/shop/server/bundles";
+import { BundleOffer } from "@/shop/components/BundleOffer";
+import { RecentlyViewed } from "@/shop/components/RecentlyViewed";
 import { onlinePaymentsAvailable } from "@/shop/server/env";
 import { getSettings } from "@/shop/server/settings";
 
@@ -35,7 +38,13 @@ const TECH: Record<string, string> = { fdm: "FDM (filament)", sla: "SLA (resin)"
 export default async function ProductPage({ params }: Props) {
   const p = await getProduct((await params).slug);
   if (!p) notFound();
-  const [related, { reviews, distribution }, settings] = await Promise.all([getRelatedProducts(p), getReviews(p.id), getSettings()]);
+  const settings = await getSettings();
+  const sf = settings.storefront;
+  const [related, { reviews, distribution }, bundles] = await Promise.all([
+    sf.alsoBought ? getAlsoBought(p) : getRelatedProducts(p).then((r) => ({ products: r.slice(0, 4), fromOrders: false })),
+    getReviews(p.id),
+    sf.bundlesEnabled ? bundlesForProduct(p.id).catch((e) => (console.error("[shop] bundles:", e), [])) : Promise.resolve([]),
+  ]);
   const d = p.dimensionsMm;
   const dims = d.length || d.width || d.height ? [d.length, d.width, d.height].map((n) => (n ? `${n}` : "–")).join(" × ") + " mm" : null;
   const crumbs = [
@@ -72,7 +81,7 @@ export default async function ProductPage({ params }: Props) {
       </nav>
 
       <div className="mt-6 grid gap-10 lg:grid-cols-2 lg:gap-14">
-        <ProductGallery images={p.images} name={p.name} modelUrl={p.modelUrl} />
+        <ProductGallery images={p.images} media={p.media} name={p.name} modelUrl={p.modelUrl} />
         <div>
           <div className="flex flex-wrap gap-2">
             {p.isNew && <Badge tone="info">New</Badge>}
@@ -87,7 +96,7 @@ export default async function ProductPage({ params }: Props) {
           {p.customization.length > 0 && !onlinePaymentsAvailable(settings) && (
             <div className="mt-6"><Notice tone="warning">{PERSONALISED_NEEDS_ONLINE_PAYMENT} You can add it to your cart now, but you won&apos;t be able to check out until online payment is back.</Notice></div>
           )}
-          <div className="mt-8"><ProductPurchase product={p} /></div>
+          <div className="mt-8"><ProductPurchase product={p} livePreview={sf.personalisationPreview} /></div>
           {dims && <p className="mt-6 flex items-center gap-2 text-sm text-muted"><Ruler className="h-4 w-4" /> {dims}{p.weightG ? ` · ${p.weightG} g` : ""}{p.material ? ` · ${p.material}` : ""}</p>}
         </div>
       </div>
@@ -165,12 +174,21 @@ export default async function ProductPage({ params }: Props) {
         </div>
       </section>
 
-      {related.length > 0 && (
-        <section aria-labelledby="related" className="mt-16">
-          <h2 id="related" className="text-2xl font-bold">You may also like</h2>
-          <div className="mt-6"><ProductGrid products={related.slice(0, 4)} /></div>
+      {bundles.length > 0 && (
+        <section aria-labelledby="bundles" className="mt-16">
+          <h2 id="bundles" className="text-2xl font-bold">Frequently bought together</h2>
+          <div className="mt-6 space-y-6">{bundles.slice(0, 2).map((b) => <BundleOffer key={b.id} bundle={b} stacks={sf.bundlesStackWithCoupons} />)}</div>
         </section>
       )}
+
+      {related.products.length > 0 && (
+        <section aria-labelledby="related" className="mt-16">
+          <h2 id="related" className="text-2xl font-bold">{related.fromOrders ? "Customers also bought" : "You may also like"}</h2>
+          <div className="mt-6"><ProductGrid products={related.products} /></div>
+        </section>
+      )}
+
+      {sf.recentlyViewed && <RecentlyViewed currentId={p.id} />}
     </div>
   );
 }

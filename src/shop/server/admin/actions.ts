@@ -22,6 +22,7 @@ import { shipmentStatusWhenOrderShipped } from "@/shop/lib/order-status";
 import { cashDueOnDelivery } from "@/shop/lib/payment";
 import { adminAction, revalidateStore } from "./action";
 import { deleteOrArchiveProduct, importProductsCsv, saveProduct } from "./products";
+import { deleteBundle, saveBundle } from "../bundles";
 
 const uuid = z.uuid();
 const revalidateAdmin = () => revalidatePath(`${SHOP_ROUTE}/admin`, "layout");
@@ -391,6 +392,25 @@ export async function saveCouponAction(input: unknown) {
     must(res, "coupon");
     revalidateAdmin();
     return { message: "Discount saved.", entity: "coupon", entityId: c.code };
+  });
+}
+
+// ── Bundles ("Frequently bought together") ───────────────────────────────
+export async function saveBundleAction(input: unknown) {
+  return adminAction("discounts", "bundle.save", async () => {
+    const id = await saveBundle(input);
+    revalidateStore();
+    revalidateAdmin();
+    return { message: "Bundle saved.", entity: "bundle", entityId: id };
+  });
+}
+
+export async function deleteBundleAction(id: string) {
+  return adminAction("discounts", "bundle.delete", async () => {
+    await deleteBundle(uuid.parse(id));
+    revalidateStore();
+    revalidateAdmin();
+    return { message: "Bundle deleted.", entity: "bundle", entityId: id };
   });
 }
 
