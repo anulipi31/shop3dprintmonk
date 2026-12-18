@@ -1,5 +1,11 @@
 import Link from "next/link";
 import { CodConfirmPanel } from "@/shop/components/admin/CodConfirmPanel";
+import { PrintingPhotoPanel } from "@/shop/components/admin/PrintingPhotoPanel";
+import { ReturnsPanel } from "@/shop/components/admin/ReturnsPanel";
+import { suggestedRefund } from "@/shop/lib/after-sales";
+import { listReturns, returnPhotoUrls } from "@/shop/server/returns";
+import { IN_PRODUCTION } from "@/shop/lib/order-status";
+import { photoUrl } from "@/shop/server/photos";
 import { notFound } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
 import { PageTitle } from "@/shop/components/admin/kit";
@@ -42,6 +48,10 @@ export default async function AdminOrder({ params }: { params: Promise<{ id: str
       prints.set(p.id, { url: await customPrintDownloadUrl(p.storage_path, p.file_name), file: p.file_name, size });
     }
   }
+  const printingPhoto = await photoUrl(o.printing_photo_path);
+  const returns = await listReturns(o.id);
+  const returnPhotos = returns.length ? await returnPhotoUrls(returns) : {};
+  const itemById = new Map(o.items.map((i) => [i.id, i]));
   const payLink = o.pay_link_id ? (await db().from("shop_pay_links").select("reference").eq("id", o.pay_link_id).maybeSingle()).data : null;
 
   return (
@@ -143,6 +153,19 @@ export default async function AdminOrder({ params }: { params: Promise<{ id: str
 
           {o.cod_confirm_status && (
             <CodConfirmPanel orderId={o.id} status={o.cod_confirm_status} channel={o.cod_confirm_channel ?? null} sentAt={o.cod_confirm_sent_at ?? null} confirmedAt={o.cod_confirmed_at ?? null} flaggedAt={o.cod_confirm_flagged_at ?? null} open={!["cancelled", "refunded", "delivered"].includes(o.status)} />
+          )}
+          <ReturnsPanel
+            canRefund={can(admin.role, "refunds")}
+            returns={returns.map((r) => ({
+              id: r.id, number: r.return_number, type: r.type, status: r.status, reason: r.reason, details: r.details, adminNote: r.admin_note,
+              refundAmount: r.refund_amount, restocked: !!r.restocked_at, replacementSent: !!r.replacement_sent_at, createdAt: r.created_at,
+              suggestedRefund: suggestedRefund(o.items, r.items.map((i) => ({ orderItemId: i.order_item_id, quantity: i.quantity }))),
+              items: r.items.map((i) => ({ name: itemById.get(i.order_item_id)?.product_name ?? "Item", quantity: i.quantity, tracked: !!itemById.get(i.order_item_id)?.variant_id })),
+              photos: r.photos.map((p) => returnPhotos[p.storage_path]).filter(Boolean),
+            }))}
+          />
+          {(printingPhoto || IN_PRODUCTION.includes(o.status)) && (
+            <PrintingPhotoPanel orderId={o.id} photoUrl={printingPhoto} takenAt={o.printing_photo_at ?? null} canEdit={IN_PRODUCTION.includes(o.status)} />
           )}
           <section className="card p-5 text-sm">
             <h2 className="font-bold">History</h2>

@@ -4,7 +4,11 @@
  * variables have short length limits, so every value is cleaned and cut before sending.
  */
 
-export const MESSAGE_KINDS = ["cod_confirm", "otp", "cart_reminder"] as const;
+export const MESSAGE_KINDS = [
+  "cod_confirm", "otp", "cart_reminder",
+  // Phase 4 — WhatsApp order updates and review requests (WhatsApp only).
+  "order_confirmed", "order_printing", "order_photo", "order_shipped", "order_out_for_delivery", "order_delivered", "review_request",
+] as const;
 export type MessageKind = (typeof MESSAGE_KINDS)[number];
 
 /** One-line, control-character-free text of at most `max` characters (never empty: "-" instead). */

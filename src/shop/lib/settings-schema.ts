@@ -163,6 +163,28 @@ export const storefrontSettingsSchema = z.object({
   abandonedCartCouponDays: z.number().int().min(1).max(60).default(7),
 });
 
+/** After purchase (Phase 4): order updates, returns, review requests and reminders. All off by default. */
+export const afterSalesSettingsSchema = z.object({
+  /** WhatsApp order updates (confirmed, printing, shipped, out for delivery, delivered). Needs WhatsApp templates. */
+  whatsappOrderUpdates: z.boolean().default(false),
+  /** Self-service returns and replacements from the order page. */
+  returnsEnabled: z.boolean().default(false),
+  /** Days after delivery a return or replacement can be requested. */
+  returnWindowDays: z.number().int().min(1).max(60).default(7),
+  /** Offer "Replacement" as well as "Return for a refund". */
+  replacementsEnabled: z.boolean().default(true),
+  /** Ask for a review N days after delivery (email; WhatsApp too when set up and opted in). */
+  reviewRequestsEnabled: z.boolean().default(false),
+  reviewRequestDays: z.number().int().min(1).max(60).default(5),
+  /** Reward coupon for an approved review with photos: % off (0 = no reward). */
+  photoReviewRewardPercent: z.number().int().min(0).max(50).default(0),
+  photoReviewRewardDays: z.number().int().min(1).max(365).default(60),
+  /** Opt-in "Order again" and festival reminders (Admin → Reminders). */
+  remindersEnabled: z.boolean().default(false),
+  /** "Order again" reminder this many days after delivery (0 = no reorder reminder). */
+  reorderReminderDays: z.number().int().min(0).max(365).default(0),
+});
+
 export const settingsSchemas = {
   store: storeSettingsSchema,
   tax: taxSettingsSchema,
@@ -172,6 +194,7 @@ export const settingsSchemas = {
   notifications: notificationSettingsSchema,
   homepage: homepageSettingsSchema,
   storefront: storefrontSettingsSchema,
+  afterSales: afterSalesSettingsSchema,
 } as const;
 
 export type SettingsSection = keyof typeof settingsSchemas;

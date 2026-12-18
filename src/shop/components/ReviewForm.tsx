@@ -23,7 +23,7 @@ export function ReviewForm({ productId, slug }: { productId: string; slug: strin
   if (!signedIn)
     return (
       <p className="text-sm text-muted">
-        <Link href={shopHref(`/account/login?next=${encodeURIComponent(`/products/${slug}#reviews`)}`)} className="font-semibold text-accent-ink underline">Sign in</Link> to write a review.
+        <Link href={shopHref(`/account/login?next=${encodeURIComponent(`/products/${slug}#reviews`)}`)} className="font-semibold text-accent-ink underline">Sign in</Link> to review a product you&apos;ve bought.
       </p>
     );
   if (msg?.ok) return <p className="rounded-xl bg-emerald-50 px-4 py-3 text-sm text-emerald-900" role="status">{msg.text}</p>;

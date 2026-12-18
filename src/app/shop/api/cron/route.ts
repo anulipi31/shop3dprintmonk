@@ -7,6 +7,8 @@ import { shopEnv } from "@/shop/server/env";
 import { json } from "@/shop/server/http";
 import { expireUnpaidOrders } from "@/shop/server/orders";
 import { syncActiveDelhivery } from "@/shop/server/shipping/tracking";
+import { sendDueReminders } from "@/shop/server/reminders";
+import { sendReviewRequests } from "@/shop/server/reviews";
 
 export const dynamic = "force-dynamic";
 
@@ -16,7 +18,8 @@ export const dynamic = "force-dynamic";
  * Releases stock held by unpaid orders (after checking Razorpay for late payments)
  * syncs Delhivery tracking for open shipments, and removes expired sessions, tokens, abandoned guest carts
  * and custom-print uploads nobody bought (30 days). Also flags (and, if set, cancels) unconfirmed COD
- * orders and sends abandoned-cart reminders when those settings are on.
+ * orders and sends abandoned-cart reminders when those settings are on. Phase 4: review requests
+ * N days after delivery, occasion campaigns and "order again" reminders (each behind its setting).
  */
 export async function GET(req: Request) {
   if (!authorised(req.headers.get("authorization"), shopEnv.cronSecret)) return json({ error: "Unauthorised" }, 401);
@@ -26,6 +29,8 @@ export async function GET(req: Request) {
   const customPrints = await expireCustomPrints().catch((e) => (console.error("[shop] custom print cleanup failed:", e), 0));
   const codConfirm = await sweepCodConfirmations().catch((e) => ({ error: e instanceof Error ? e.message : "COD confirmation sweep failed" }));
   const cartReminders = await sendCartReminders().catch((e) => ({ error: e instanceof Error ? e.message : "cart reminders failed" }));
+  const reviewRequests = await sendReviewRequests().catch((e) => ({ error: e instanceof Error ? e.message : "review requests failed" }));
+  const reminders = await sendDueReminders().catch((e) => ({ error: e instanceof Error ? e.message : "reminders failed" }));
   const tracking = await syncActiveDelhivery().catch((e) => ({ error: e instanceof Error ? e.message : "tracking sync failed" }));
   await Promise.all([
     db().from("shop_customer_sessions").delete().lt("expires_at", now),
@@ -37,5 +42,5 @@ export async function GET(req: Request) {
     db().from("shop_login_codes").delete().lt("expires_at", new Date(Date.now() - 86_400_000).toISOString()), // one-time codes, a day after expiry
     db().from("shop_pincode_cache").delete().lt("fetched_at", new Date(Date.now() - 60 * 86_400_000).toISOString()),
   ]);
-  return json({ ok: true, ...orders, tracking, customPrints, codConfirm, cartReminders });
+  return json({ ok: true, ...orders, tracking, customPrints, codConfirm, cartReminders, reviewRequests, reminders });
 }

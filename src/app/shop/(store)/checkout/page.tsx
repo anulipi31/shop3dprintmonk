@@ -3,7 +3,7 @@ import { CheckoutForm, type SavedAddress } from "@/shop/components/checkout/Chec
 import { noIndex } from "@/shop/seo";
 import { getCustomer } from "@/shop/server/auth/customer";
 import { db } from "@/shop/server/db";
-import { canMessage } from "@/shop/server/messaging";
+import { canMessage, messagingIntegrations } from "@/shop/server/messaging";
 import { otpPhoneAvailable } from "@/shop/server/otp";
 import { getSettings } from "@/shop/server/settings";
 
@@ -36,6 +36,7 @@ export default async function CheckoutPage() {
           otp: { enabled: settings.storefront.otpLoginEnabled, phone: otpPhoneAvailable() },
           cartReminders: settings.storefront.abandonedCartEnabled,
           whatsappReminder: settings.storefront.abandonedCartEnabled && canMessage("cart_reminder"),
+          whatsappUpdates: settings.afterSales.whatsappOrderUpdates && messagingIntegrations.whatsapp,
         }}
       />
     </div>

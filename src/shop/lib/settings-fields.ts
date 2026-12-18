@@ -57,6 +57,21 @@ export const SETTINGS_SECTIONS: { section: SettingsSection; title: string; field
       { key: "abandonedCartCouponDays", label: "Cart reminder coupon valid for (days)", type: "number" },
     ],
   },
+  {
+    section: "afterSales", title: "After purchase",
+    fields: [
+      { key: "whatsappOrderUpdates", label: "Send order updates on WhatsApp (customers opt in at checkout; on by default for COD)", type: "bool", hint: "Needs the WhatsApp order-update templates. Without them, updates go by email." },
+      { key: "returnsEnabled", label: "Let customers request returns and replacements from their order page", type: "bool" },
+      { key: "returnWindowDays", label: "Return window after delivery (days)", type: "number" },
+      { key: "replacementsEnabled", label: "Offer replacements (not only refunds)", type: "bool" },
+      { key: "reviewRequestsEnabled", label: "Ask customers for a review after delivery", type: "bool" },
+      { key: "reviewRequestDays", label: "Send the review request after (days from delivery)", type: "number" },
+      { key: "photoReviewRewardPercent", label: "Photo review reward coupon: % off (0 = no reward)", type: "number", hint: "Sent when a review with photos is approved. Single use." },
+      { key: "photoReviewRewardDays", label: "Photo review reward valid for (days)", type: "number" },
+      { key: "remindersEnabled", label: "Opt-in reminders: \"Order again\" and festivals (Admin → Reminders)", type: "bool" },
+      { key: "reorderReminderDays", label: "\"Order again\" reminder after (days from delivery, 0 = off)", type: "number" },
+    ],
+  },
   { section: "notifications", title: "Email notifications", fields: [{ key: "adminEmails", label: "Team inboxes for new orders", type: "list", hint: "Comma separated; empty = BUSINESS_NOTIFICATION_EMAIL" }, { key: "notifyOnNewOrder", label: "Email the team on every new order", type: "bool" }, { key: "notifyOnLowStock", label: "Email the team about low stock", type: "bool" }, { key: "customerEmails", label: "Send order emails to customers", type: "bool" }] },
   { section: "policies", title: "Policies", fields: [{ key: "returns", label: "Returns & refunds", type: "textarea" }, { key: "shipping", label: "Shipping policy", type: "textarea" }, { key: "terms", label: "Terms & conditions", type: "textarea" }, { key: "privacy", label: "Privacy policy", type: "textarea" }] },
 ];

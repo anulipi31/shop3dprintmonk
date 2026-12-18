@@ -1,3 +1,4 @@
+import Image from "next/image";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -165,6 +166,15 @@ export default async function ProductPage({ params }: Props) {
                   {r.title && <p className="font-semibold">{r.title}</p>}
                 </div>
                 {r.body && <p className="mt-2 whitespace-pre-line text-muted">{r.body}</p>}
+                {r.photos.length > 0 && (
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    {r.photos.map((u, n) => (
+                      <a key={u} href={u} target="_blank" rel="noopener noreferrer" className="relative block h-20 w-20 overflow-hidden rounded-xl border border-line">
+                        <Image src={u} alt={`Customer photo ${n + 1} for ${p.name}`} fill sizes="80px" loading="lazy" className="object-cover" />
+                      </a>
+                    ))}
+                  </div>
+                )}
                 <p className="mt-3 flex items-center gap-2 text-xs text-muted">
                   {r.authorName} · {new Date(r.createdAt).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}
                   {r.verified && <span className="inline-flex items-center gap-1 font-semibold text-success"><BadgeCheck className="h-3.5 w-3.5" /> Verified purchase</span>}

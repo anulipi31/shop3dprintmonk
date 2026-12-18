@@ -43,6 +43,7 @@ psql_q "$(dburl grants_fresh)" -f "$SQL/tests/partial-cod.test.sql" 2>&1 | sed -
 psql_q "$(dburl grants_fresh)" -f "$SQL/tests/discovery.test.sql" 2>&1 | sed -n 's/.*NOTICE:  /  ✓ /p'
 psql_q "$(dburl grants_fresh)" -f "$SQL/tests/custom-print.test.sql" 2>&1 | sed -n 's/.*NOTICE:  /  ✓ /p'
 psql_q "$(dburl grants_fresh)" -f "$SQL/tests/phase3.test.sql" 2>&1 | sed -n 's/.*NOTICE:  /  ✓ /p'
+psql_q "$(dburl grants_fresh)" -f "$SQL/tests/phase4.test.sql" 2>&1 | sed -n 's/.*NOTICE:  /  ✓ /p'
 
 echo "▸ Existing project with the old, unsafe grants: re-running shop-schema.sql must repair it"
 fresh_db grants_repair
@@ -56,6 +57,7 @@ psql_q "$(dburl grants_repair)" -f "$SQL/tests/partial-cod.test.sql" 2>&1 | sed 
 psql_q "$(dburl grants_repair)" -f "$SQL/tests/discovery.test.sql" 2>&1 | sed -n 's/.*NOTICE:  /  ✓ /p'
 psql_q "$(dburl grants_repair)" -f "$SQL/tests/custom-print.test.sql" 2>&1 | sed -n 's/.*NOTICE:  /  ✓ /p'
 psql_q "$(dburl grants_repair)" -f "$SQL/tests/phase3.test.sql" 2>&1 | sed -n 's/.*NOTICE:  /  ✓ /p'
+psql_q "$(dburl grants_repair)" -f "$SQL/tests/phase4.test.sql" 2>&1 | sed -n 's/.*NOTICE:  /  ✓ /p'
 
 psql_q "$BASE" -c "drop database grants_fresh" -c "drop database grants_repair" >/dev/null 2>&1 || true
 echo "✔ SQL grant tests passed"
