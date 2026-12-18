@@ -29,6 +29,9 @@ export const shopEnv = {
   cronSecret: process.env.CRON_SECRET ?? "",
 };
 
+/** Online (Razorpay) payments are switched on in settings and configured with keys. */
+export const onlinePaymentsAvailable = (settings: { payments: { razorpayEnabled: boolean } }) => settings.payments.razorpayEnabled && shopIntegrations.razorpay;
+
 export const shopIntegrations = {
   get razorpay() {
     return Boolean(shopEnv.razorpay.keyId && shopEnv.razorpay.keySecret);

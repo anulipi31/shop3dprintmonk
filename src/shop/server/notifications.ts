@@ -5,6 +5,7 @@ import { shopUrl } from "@/shop/config";
 import { formatINR } from "@/shop/lib/money";
 import { isHttpsUrl } from "@/shop/lib/url";
 import { getSettings } from "./settings";
+import { formatDeliveryRange } from "@/shop/lib/delivery";
 
 /**
  * Transactional shop emails, sent through the site's existing Resend setup
@@ -30,6 +31,7 @@ export type EmailOrder = {
   coupon_code: string | null;
   shipping_address: { fullName: string; line1: string; line2?: string | null; city: string; state: string; pincode: string; phone: string };
   shipping_method_label: string | null;
+  estimated_delivery_from: string | null;
   estimated_delivery_to: string | null;
   invoice_number?: string | null;
   items: { product_name: string; variant_title: string | null; quantity: number; line_total: number; customization: Record<string, unknown> }[];
@@ -116,14 +118,14 @@ export function sendPasswordReset(to: { email: string; fullName: string }, token
 // ── Order emails ───────────────────────────────────────────────────────────
 export function sendOrderConfirmation(o: EmailOrder) {
   const cod = o.payment_method === "cod";
-  const eta = o.estimated_delivery_to ? new Date(o.estimated_delivery_to).toLocaleDateString("en-IN", { day: "numeric", month: "long" }) : null;
+  const eta = formatDeliveryRange(o.estimated_delivery_from, o.estimated_delivery_to, { weekday: false, longMonth: true });
   return toCustomer(
     o.email,
     `Order confirmed — ${o.order_number}`,
     "Thank you for your order!",
     p(`Hi ${esc(o.customer_name.split(" ")[0])}, we've received your order <strong>${esc(o.order_number)}</strong> and our print farm is on it.`) +
       p(cod ? `You chose <strong>Cash on Delivery</strong> — please keep ${formatINR(o.grand_total)} ready when it arrives.` : "Your payment was successful.") +
-      (eta ? p(`Estimated delivery: <strong>by ${esc(eta)}</strong>`) : "") +
+      (eta ? p(`Estimated delivery: <strong>${esc(eta)}</strong>`) : "") +
       itemsTable(o) +
       `<h2 style="font-size:15px;margin:16px 0 6px">Delivering to</h2><p style="font-size:14px;line-height:1.6;margin:0">${address(o.shipping_address)}</p>` +
       btn(orderLink(o), "View or track your order"),

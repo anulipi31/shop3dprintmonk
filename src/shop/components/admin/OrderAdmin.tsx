@@ -19,7 +19,16 @@ export function OrderAdminPanel(props: {
   const [note, setNote] = useState("");
   const [visible, setVisible] = useState(false);
   const last = props.shipments.at(-1);
-  const [ship, setShip] = useState({ id: last?.id ?? null, carrier: last?.carrier ?? (props.delhivery ? "Delhivery" : ""), trackingNumber: last?.tracking_number ?? "", trackingUrl: last?.tracking_url ?? "", status: last?.status ?? "packed", markOrderShipped: !["shipped", "delivered"].includes(props.status) });
+  const shipForm = () => ({ id: last?.id ?? null, carrier: last?.carrier ?? (props.delhivery ? "Delhivery" : ""), trackingNumber: last?.tracking_number ?? "", trackingUrl: last?.tracking_url ?? "", status: last?.status ?? "packed", markOrderShipped: !["shipped", "delivered"].includes(props.status) });
+  const [ship, setShip] = useState(shipForm);
+  // When the saved shipment or order status changes (after a save + refresh), reload the form from
+  // the server so it never shows a stale "packed" status or saves a duplicate parcel.
+  const shipKey = `${last?.id ?? ""}:${last?.status ?? ""}:${props.status}`;
+  const [seenShipKey, setSeenShipKey] = useState(shipKey);
+  if (seenShipKey !== shipKey) {
+    setSeenShipKey(shipKey);
+    setShip(shipForm());
+  }
   const [refund, setRefund] = useState({ amount: String(Math.max(0, props.grandTotal - props.refunded)), reason: "", restock: false });
   const [cancel, setCancel] = useState({ reason: "", refund: true, restock: true });
   const paid = ["paid", "partially_refunded"].includes(props.paymentStatus);

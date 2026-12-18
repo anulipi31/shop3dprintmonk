@@ -192,24 +192,39 @@ export async function updateOrderStatus(orderId: string, next: OrderStatus, acto
     patch.payment_status = "paid";
     patch.paid_at = new Date().toISOString();
   }
-  must(await db().from("shop_orders").update(patch).eq("id", orderId).eq("status", o.status), "update status");
+  // Conditional on the status we read: if a second click / courier sync already moved the order,
+  // nothing is updated and we stop here — no second history entry, invoice or email.
+  const upd = must(await db().from("shop_orders").update(patch).eq("id", orderId).eq("status", o.status).select("id"), "update status");
+  if (!upd?.length) return (await getOrderById(orderId))!;
   await addEvent(orderId, { status: next, payment_status: (patch.payment_status as PaymentStatus) ?? null, note: note ?? null, actor });
 
+  // The status change is committed. Follow-up work must not turn it into an error for the admin:
+  // each step is isolated, logged with the order id, and the independent ones run in parallel.
+  const step = async (what: string, fn: () => PromiseLike<unknown>) => {
+    try {
+      const r = (await fn()) as { error?: { message: string } | null } | undefined;
+      if (r && typeof r === "object" && "error" in r && r.error) throw new Error(r.error.message);
+    } catch (e) {
+      console.error(`[shop] order ${o.order_number} (${orderId}) → ${next}: ${what} failed:`, e);
+    }
+  };
   const settings = await getSettings();
-  if (patch.payment_status === "paid" && settings.tax.enableGstInvoice) await db().rpc("shop_assign_invoice_number", { p_order_id: orderId, p_prefix: settings.store.invoicePrefix });
+  if (patch.payment_status === "paid" && settings.tax.enableGstInvoice)
+    await step("assign invoice number", () => db().rpc("shop_assign_invoice_number", { p_order_id: orderId, p_prefix: settings.store.invoicePrefix }));
+
+  const s = o.shipments.at(-1);
+  const now = new Date().toISOString();
+  if (next === "shipped" && s && ["pending", "packed"].includes(s.status))
+    // Don't overwrite a more detailed courier status (in transit, out for delivery…).
+    await step("mark shipment shipped", () => db().from("shop_shipments").update({ status: "shipped", shipped_at: s.shipped_at ?? now }).eq("id", s.id));
+  if (next === "delivered" && s && s.status !== "delivered")
+    await step("mark shipment delivered", () => db().from("shop_shipments").update({ status: "delivered", delivered_at: now }).eq("id", s.id));
 
   const fresh = (await getOrderById(orderId))!;
-  if (next === "shipped") {
-    const s = fresh.shipments.at(-1);
-    await notify.sendOrderShipped(toEmailOrder(fresh), { carrier: s?.carrier ?? null, tracking_number: s?.tracking_number ?? null, tracking_url: s?.tracking_url ?? null });
-    // Don't overwrite a more detailed courier status (in transit, out for delivery…).
-    if (s && ["pending", "packed"].includes(s.status)) await db().from("shop_shipments").update({ status: "shipped", shipped_at: s.shipped_at ?? new Date().toISOString() }).eq("id", s.id);
-  }
-  if (next === "delivered") {
-    const s = fresh.shipments.at(-1);
-    if (s) await db().from("shop_shipments").update({ status: "delivered", delivered_at: new Date().toISOString() }).eq("id", s.id);
-    await notify.sendOrderDelivered(toEmailOrder(fresh));
-  }
+  const last = fresh.shipments.at(-1);
+  if (next === "shipped")
+    await step("shipped email", () => notify.sendOrderShipped(toEmailOrder(fresh), { carrier: last?.carrier ?? null, tracking_number: last?.tracking_number ?? null, tracking_url: last?.tracking_url ?? null }));
+  if (next === "delivered") await step("delivered email", () => notify.sendOrderDelivered(toEmailOrder(fresh)));
   if (next === "payment_confirmed" && o.status === "pending_payment") await afterConfirmed(fresh, true);
   return fresh;
 }

@@ -8,12 +8,12 @@ import { getCustomer, registerCustomer, startCustomerSession } from "./auth/cust
 import { randomToken, sha256 } from "./auth/crypto";
 import { getCartView, getOwnerKey, type CartView } from "./cart";
 import { db, must, ShopError } from "./db";
-import { shopEnv, shopIntegrations } from "./env";
+import { onlinePaymentsAvailable, shopEnv, shopIntegrations } from "./env";
 import { sendWelcomeVerification } from "./notifications";
 import { confirmCodOrder, getOrderById } from "./orders";
 import * as razorpay from "./payments/razorpay";
 import { getSettings } from "./settings";
-import { checkPincode, deliveryEstimate, findMethod, isoDate } from "./shipping";
+import { checkPincode, deliveryEstimate, findMethod } from "./shipping";
 
 export type CheckoutQuoteInput = { shippingMethod?: string; state?: string; pincode?: string; paymentMethod?: "razorpay" | "cod" | null; couponCode?: string | null; email?: string | null };
 
@@ -28,10 +28,10 @@ export async function checkoutQuote(input: CheckoutQuoteInput) {
     .map((m) => {
       const eta = deliveryEstimate(m, settings, { leadDays, local: service?.local });
       const free = m.freeAbove != null && cart.totals.subtotal - cart.totals.discountTotal >= m.freeAbove;
-      return { id: m.id, label: m.label, rate: m.rate, free: free || cart.totals.shippingFreeReason === "coupon", etaFrom: isoDate(eta.from), etaTo: isoDate(eta.to) };
+      return { id: m.id, label: m.label, rate: m.rate, free: free || cart.totals.shippingFreeReason === "coupon", etaFrom: eta.from, etaTo: eta.to };
     });
   const codAllowed = codAvailability(settings, cart, service);
-  return { cart, service, methods, cod: codAllowed, razorpayAvailable: settings.payments.razorpayEnabled && shopIntegrations.razorpay };
+  return { cart, service, methods, cod: codAllowed, razorpayAvailable: onlinePaymentsAvailable(settings) };
 }
 
 function codAvailability(settings: Awaited<ReturnType<typeof getSettings>>, cart: CartView, service: { cod: boolean } | null) {
@@ -138,8 +138,8 @@ export async function placeOrder(input: CheckoutInput, ip: string): Promise<Plac
         business_name: input.businessName,
         shipping_method: method.id,
         shipping_method_label: method.label,
-        estimated_delivery_from: isoDate(eta.from),
-        estimated_delivery_to: isoDate(eta.to),
+        estimated_delivery_from: eta.from,
+        estimated_delivery_to: eta.to,
         subtotal: t.subtotal,
         discount_total: t.discountTotal,
         shipping_total: t.shippingTotal,

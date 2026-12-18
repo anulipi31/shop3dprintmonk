@@ -191,6 +191,78 @@ Uses the existing `RESEND_API_KEY` / `EMAIL_FROM`. Team alerts go to **Admin →
 Email notifications → Team inboxes** (or `BUSINESS_NOTIFICATION_EMAIL`). The support email set in
 the store settings is the reply-to address on customer emails.
 
+### 3.7 Invoice numbers
+
+GST invoice numbers look like `PM/2026-27/00001`: the prefix from **Admin → Settings → Store**,
+the Indian financial year (April–March, India time), and a running number. The running number
+lives in the table `shop_invoice_counters` (one row per financial year) and is taken by
+`shop_assign_invoice_number`, which:
+
+- assigns a number **once** per order: calling it again for the same order returns the same number;
+- runs when an order becomes paid: online payments when Razorpay confirms them, **COD orders
+  when they are marked Delivered** (cash collected), or from **Generate invoice** on the order;
+- never reuses a number, because invoice numbers are `unique`, and a new financial year starts
+  again at `00001`.
+
+Numbers are only issued while **Issue GST invoices** is on in Admin → Settings → Tax.
+
+### 3.8 Before launch: clear test data
+
+Test orders use real invoice numbers and real stock, so clear them before the first real sale.
+Do it in the **Supabase SQL Editor**, in this order, and check each `select` before running the
+`delete`.
+
+**1. Test orders.** Deleting an order also deletes its items, history, shipments, payments,
+refunds and coupon redemptions. It does **not** put stock back, so release it first. This releases
+the stock (and coupon use) of every order whose email you used for testing:
+
+```sql
+-- See what will be removed:
+select order_number, email, status, payment_status, invoice_number, created_at
+from shop_orders where email in ('you@example.com');           -- your test email(s)
+
+-- Put their stock back (skips orders that were already cancelled/released):
+select shop_release_order_stock(id, 'adjustment', true)
+from shop_orders where email in ('you@example.com') and not stock_released;
+
+-- Delete them:
+delete from shop_orders where email in ('you@example.com');
+```
+
+Test **customer accounts** can be deleted the same way (`delete from shop_customers where email in (…)`).
+Their orders are kept, but unlinked from the account.
+
+**2. Invoice counter.** A test COD order that was marked Delivered used `PM/2026-27/00001`. Reset
+the counter only if **all** of these are true:
+
+- the test invoice was never given to anyone;
+- every order holding a number for that year has been deleted (step 1);
+- you do it before the first real invoice.
+
+Ask your accountant if unsure. Otherwise leave it: numbering simply continues from `00002`.
+
+```sql
+-- Must return no rows before you reset (no remaining orders hold a number this year):
+select order_number, invoice_number from shop_orders where invoice_number like '%/2026-27/%';
+
+-- Next invoice will be …/00001 again:
+delete from shop_invoice_counters where financial_year = '2026-27';
+```
+
+If a real invoice already exists, **don't** reset or delete anything: GST invoices must stay in an
+unbroken series. Cancel a wrong order and refund it instead, so the invoice stays on record.
+
+**3. Sample products.** `shop-seed.sql` adds sample categories, products and collections with no
+photos. In **Admin → Products**, archive the samples you won't sell, or delete them; past order
+lines keep their name and price. Replace the sample stock figures with real counts. Stock changes
+are logged under the reason `adjustment`.
+
+**4. Test coupons.** Delete or deactivate `WELCOME10`, `FLAT100` and `FREESHIP` in
+**Admin → Discounts** (or `delete from shop_coupons where code in ('WELCOME10','FLAT100','FREESHIP');`).
+
+**5. Check** that the dashboard shows ₹0 revenue and no orders, the storefront shows only real
+products, and the test coupons are rejected at checkout.
+
 ## 4. Environment variables (shop)
 
 All documented in `.env.example`. ★ = secret.

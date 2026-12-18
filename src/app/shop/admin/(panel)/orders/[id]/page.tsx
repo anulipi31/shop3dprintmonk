@@ -7,6 +7,7 @@ import { TrackingPanel } from "@/shop/components/account/TrackingPanel";
 import { publicShipments } from "@/shop/server/shipping/public";
 import { Badge, type Tone } from "@/shop/components/ui";
 import { shopHref } from "@/shop/config";
+import { formatDeliveryRange } from "@/shop/lib/delivery";
 import { formatINR } from "@/shop/lib/money";
 import { ORDER_STATUS_LABEL, PAYMENT_STATUS_LABEL, statusTone } from "@/shop/lib/order-status";
 import { can, requireAdminPage } from "@/shop/server/auth/admin";
@@ -24,6 +25,9 @@ export default async function AdminOrder({ params }: { params: Promise<{ id: str
   const refunded = o.refunds.filter((r) => r.status !== "failed").reduce((s, r) => s + r.amount, 0);
   const addr = (a: typeof o.shipping_address) => `${a.fullName}\n${a.line1}${a.line2 ? `, ${a.line2}` : ""}\n${a.city}, ${a.state} ${a.pincode}\n${a.phone}`;
   const t = o.tax_breakdown;
+  // A payment recorded without a gateway transaction (COD collected on delivery, or confirmed by hand).
+  const paidOffline = ["paid", "partially_refunded", "refunded"].includes(o.payment_status) && !o.payments.some((p) => ["captured", "paid", "authorized"].includes(p.status));
+  const recorded = paidOffline ? (o.events.findLast((e) => e.payment_status === "paid") ?? { actor: null }) : null;
 
   return (
     <>
@@ -87,17 +91,24 @@ export default async function AdminOrder({ params }: { params: Promise<{ id: str
               <p className="mt-2 whitespace-pre-line">{addr(o.shipping_address)}</p>
               <h2 className="mt-4 font-bold">Billing address</h2>
               <p className="mt-2 whitespace-pre-line text-muted">{addr(o.billing_address)}</p>
-              {o.estimated_delivery_to && <p className="mt-3 text-muted">Promised by {new Date(o.estimated_delivery_to).toLocaleDateString("en-IN")}</p>}
+              {o.estimated_delivery_to && <p className="mt-3 text-muted">Estimated delivery {formatDeliveryRange(o.estimated_delivery_from, o.estimated_delivery_to)}</p>}
             </section>
           </div>
 
           <section className="card p-5 text-sm">
             <h2 className="font-bold">Payments</h2>
-            {o.payments.length ? (
+            {o.payments.length > 0 && (
               <ul className="mt-2 space-y-1">
                 {o.payments.map((p) => <li key={p.id}>{p.provider} · {p.provider_payment_id ?? p.provider_order_id} · {p.method ?? "—"} · <strong>{p.status}</strong> · {formatINR(p.amount)}{p.error_description ? ` · ${p.error_description}` : ""}</li>)}
               </ul>
-            ) : <p className="mt-2 text-muted">{o.payment_method === "cod" ? "Cash to be collected on delivery." : "No payment attempts yet."}</p>}
+            )}
+            {recorded ? (
+              <p className="mt-2">
+                <strong>{o.payment_method === "cod" ? "Cash on delivery" : "Recorded manually"}</strong> · {formatINR(o.grand_total)} · <strong>paid</strong>
+                {o.paid_at && <> · {o.payment_method === "cod" ? "collected" : "received"} {dt(o.paid_at)}</>}
+                {recorded.actor && <> · marked by {recorded.actor.replace(/^admin:/, "")}</>}
+              </p>
+            ) : !o.payments.length && <p className="mt-2 text-muted">{o.payment_method === "cod" ? "Cash to be collected on delivery." : "No payment attempts yet."}</p>}
             {o.refunds.length > 0 && <ul className="mt-3 space-y-1">{o.refunds.map((r) => <li key={r.id}>Refund {formatINR(r.amount)} · {r.status} · {r.reason}</li>)}</ul>}
           </section>
 

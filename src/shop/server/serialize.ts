@@ -28,6 +28,7 @@ export function publicCart(c: CartView) {
     couponError: c.couponError,
     couponApplied: !!t.coupon?.applied,
     hasIssues: c.hasIssues,
+    personalisedBlocked: c.personalisedBlocked,
     totals: {
       subtotal: t.subtotal,
       discountTotal: t.discountTotal,

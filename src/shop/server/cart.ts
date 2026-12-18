@@ -9,7 +9,7 @@ import { getCustomer } from "./auth/customer";
 import { randomToken, sha256 } from "./auth/crypto";
 import { resolveCoupon } from "./coupons";
 import { db, must, ShopError, shopConfigured } from "./db";
-import { shopEnv } from "./env";
+import { onlinePaymentsAvailable, shopEnv } from "./env";
 import { getSettings } from "./settings";
 import { findMethod } from "./shipping";
 
@@ -78,6 +78,8 @@ export type CartView = {
   totals: Totals;
   hasIssues: boolean;
   shippingMethodId: string;
+  /** The cart has personalised items (prepaid only) but online payments are unavailable. */
+  personalisedBlocked: boolean;
 };
 
 export async function loadCartLines(ownerKey: string) {
@@ -174,6 +176,7 @@ export async function getCartView(opts: { ownerKey?: string | null; shippingMeth
     totals,
     hasIssues: active.some((l) => !!l.issue),
     shippingMethodId: method.id,
+    personalisedBlocked: active.some((l) => Object.keys(l.customization).length > 0) && !onlinePaymentsAvailable(settings),
   };
 }
 
@@ -194,7 +197,7 @@ async function loadVariant(variantId: string): Promise<VariantForCart> {
 export async function addToCart(variantId: string, quantity: number, customization: unknown) {
   const v = await loadVariant(variantId);
   const custom = resolveCustomization(parseCustomizationOptions(v.product!.customization), customization);
-  if (!custom.ok) throw new ShopError(custom.error, 422, "customization");
+  if (!custom.ok) throw new ShopError(custom.error, 422, "customization", custom.field ? { [`customization.${custom.field}`]: custom.error } : undefined);
   const ownerKey = (await getOwnerKey(true))!;
   const id = (await cartId(ownerKey, true))!;
 
