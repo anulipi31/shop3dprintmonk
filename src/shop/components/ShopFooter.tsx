@@ -36,7 +36,7 @@ export function ShopFooter({ settings, categories }: { settings: ShopSettings; c
           <FooterLink href={shopHref("/products?sale=1")}>Offers</FooterLink>
         </FooterCol>
         <FooterCol title="Help">
-          <FooterLink href={shopHref("/account/orders")}>Track your order</FooterLink>
+          <FooterLink href={shopHref(settings.support.trackEnabled ? "/track" : "/account/orders")}>Track your order</FooterLink>
           <FooterLink href={shopHref("/policies/shipping")}>Shipping policy</FooterLink>
           <FooterLink href={shopHref("/policies/returns-refunds")}>Returns & refunds</FooterLink>
           <FooterLink href={shopHref("/policies/terms")}>Terms & conditions</FooterLink>

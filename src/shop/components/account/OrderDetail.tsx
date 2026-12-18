@@ -1,3 +1,4 @@
+import { ChatTopic } from "../ChatButton";
 import Image from "next/image";
 import { Check, CircleCheck, Download, FileText } from "lucide-react";
 import { shopHref } from "@/shop/config";
@@ -40,6 +41,7 @@ export async function OrderDetail({ order: o, accessKey, justPlaced, extra }: { 
 
   return (
     <div className="space-y-8">
+      <ChatTopic order={o.order_number} />
       {justPlaced && o.status !== "pending_payment" && o.status !== "cancelled" && (
         <div className="dark-band tech-grid flex flex-col gap-4 rounded-[var(--radius-card)] p-6 sm:flex-row sm:items-center sm:p-8">
           <CircleCheck className="h-12 w-12 shrink-0 text-accent" />

@@ -2228,6 +2228,30 @@ as $$
   select count(*)::integer from d;
 $$;
 
+-- ── Phase 7: trust and support — safe to re-run ─────────────────────────────
+-- Product FAQ: questions for one product, or for every product in a category (and its sub-categories).
+create table if not exists public.shop_faqs (
+  id           uuid primary key default gen_random_uuid(),
+  product_id   uuid references public.shop_products (id) on delete cascade,
+  category_id  uuid references public.shop_categories (id) on delete cascade,
+  topic        text check (topic is null or topic in ('print_time', 'durability', 'outdoor', 'care', 'other')),
+  question     text not null check (char_length(question) between 3 and 200),
+  answer       text not null check (char_length(answer) between 1 and 2000),
+  sort_order   integer not null default 100,
+  is_active    boolean not null default true,
+  created_at   timestamptz not null default now(),
+  updated_at   timestamptz not null default now(),
+  constraint shop_faqs_one_scope check ((product_id is null) <> (category_id is null))
+);
+create index if not exists shop_faqs_product_idx on public.shop_faqs (product_id, sort_order) where product_id is not null;
+create index if not exists shop_faqs_category_idx on public.shop_faqs (category_id, sort_order) where category_id is not null;
+do $$ begin
+  if not exists (select 1 from pg_trigger where tgname = 'shop_faqs_touch') then
+    create trigger shop_faqs_touch before update on public.shop_faqs for each row execute function public.shop_touch_updated_at();
+  end if;
+end $$;
+alter table public.shop_faqs enable row level security;
+
 -- ── Lock down shop functions (keep this block LAST) ─────────────────────────
 -- Every shop_* function is server-only: the Next.js server calls them with the
 -- service-role key. Revoke EXECUTE from PUBLIC, anon and authenticated for every

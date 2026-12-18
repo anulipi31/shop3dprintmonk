@@ -16,7 +16,7 @@ export default async function EditProduct({ params }: { params: Promise<{ id: st
   if (!product) notFound();
   return (
     <>
-      <PageTitle title={product.name} subtitle={<Link href={shopHref(`/admin/inventory?product=${id}`)} className="text-accent-ink underline">Stock history</Link>} />
+      <PageTitle title={product.name} subtitle={<span className="flex flex-wrap gap-3"><Link href={shopHref(`/admin/inventory?product=${id}`)} className="text-accent-ink underline">Stock history</Link><Link href={shopHref(`/admin/faqs?product=${id}`)} className="text-accent-ink underline">Product FAQs</Link></span>} />
       <ProductEditor key={id} initial={product} categories={categories} collections={collections} gift={gift} bulk={bulk} />
     </>
   );

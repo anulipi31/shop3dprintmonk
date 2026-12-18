@@ -790,6 +790,63 @@ Order figures don't need consent. The cron deletes events older than the retenti
    Analytics shows the view and the search with no results.
 9. Repeat 3, 6 and 8 at 375 px wide.
 
+### 3.15 Help and trust (Phase 7)
+
+Run the latest `supabase/shop-schema.sql` (it's idempotent and adds `shop_faqs`, with RLS on and no public
+policies). **No new environment variables.** The settings are under **Admin → Store settings → Help & trust**.
+None of these features changes prices or checkout totals.
+
+| Setting | Default |
+| --- | --- |
+| WhatsApp chat button | on (shown only when the WhatsApp number is set in Store details) |
+| Chat messages (other pages / product pages / order pages) | editable text with `{{product}}`, `{{link}}`, `{{order_number}}` |
+| Product FAQs | on (shown only on products that have questions) |
+| Trust badges | on (four editable lines; an empty line hides that badge) |
+| Track my order page | on |
+
+**WhatsApp chat button.**
+- A green button sits in the bottom-right corner of every shop page except checkout and payment
+  pages, where it would cover the form.
+- On a product page the chat opens with the product name and its link. On an order page (and after a
+  successful /track lookup) it opens with the order number. Elsewhere it uses the general message.
+- A custom message with an unknown placeholder or broken brackets falls back to the general message.
+
+**Product FAQs** (**Admin → Product FAQs**, Products permission; also linked from each product's edit
+page):
+- Add a question for one product, or for a whole category (it also shows on products in that
+  category's sub-categories).
+- The *Topic* list suggests questions for print time, durability, outdoor use and care. The
+  answers are yours to write.
+- The product page shows the product's own questions first, then the category's. A question with
+  the same wording appears once, and at most 20 are shown.
+- They're also added as FAQPage structured data for Google. Text is shown as plain text.
+
+**Trust badges.** Up to four short lines (Made in Delhi, secure payment, returns, GST invoice) appear
+under *Add to cart* and under the *Pay* button at checkout. Edit or clear each line in settings.
+
+**Track my order** (`/track`, linked from the footer).
+- The customer enters the order number and the mobile number used at checkout (the contact or
+  the delivery number).
+- A match shows the status, the steps, the estimated delivery, the courier with its tracking link,
+  and the item names. It never shows the address, contact details or prices; the full order page
+  still needs the secret link or signing in.
+- Every miss gets the same message.
+- Limits: 10 tries per visitor per 15 minutes and 10 per order number per hour. The phone number is
+  compared in constant time.
+
+**Manual test (staging):**
+1. Store details: set the WhatsApp number. On a product page, tap the green button: WhatsApp opens
+   with "…about <product>: <link>". On an order page it carries the order number. It doesn't
+   appear at checkout.
+2. Admin → Product FAQs → *Add a question*: pick a category and the topic *Outdoor use*, write an
+   answer and save. Every product in that category shows it under *Questions & answers*. Add a
+   product question too: it's listed first. Check the page in Google's Rich Results Test.
+3. Store settings → Help & trust: change the returns badge text. It shows under Add to cart and at
+   checkout. Clear it: that badge disappears.
+4. Open /track: a wrong mobile number shows "We couldn't find an order…". The right one shows the
+   status and courier, but no address or prices. Eleven quick tries are refused.
+5. Repeat 1–4 at 375 px wide.
+
 ## 4. Environment variables (shop)
 
 All documented in `.env.example`. ★ = secret.
@@ -899,6 +956,10 @@ it repairs them.
 - `supabase/tests/phase6.test.sql`: RLS and grants on the Phase 6 tables and functions, role / stage /
   event / channel checks, filament taken once per item under a lock, never below zero, one low
   alert, adjustments, analytics and pruning.
+- `src/shop/lib/phase7.test.ts`: chat message filling and fallback, wa.me links, trust badges,
+  FAQ merging and FAQPage data, order-number and mobile normalising for /track.
+- `supabase/tests/phase7.test.sql`: RLS on `shop_faqs`, one scope per question, topic check,
+  questions removed with their product.
 - `src/shop/server/server.test.ts` — scrypt hashing, Razorpay checkout & webhook signatures,
   invoice amount-in-words, delivery estimates, role permissions (incl. `quotes` for pay links and the Phase 6 production role).
 - The SQL functions were exercised against PostgreSQL 16 (idempotent checkout, out-of-stock

@@ -24,7 +24,7 @@ import { Price } from "./ui";
 
 const BulkQuoteForm = dynamic(() => import("./BulkQuoteForm"), { ssr: false });
 
-export function ProductPurchase({ product, compact = false, onAdded, livePreview = false, bulk }: { product: ProductDetail; compact?: boolean; onAdded?: () => void; livePreview?: boolean; bulk?: { tiers: boolean; quoteMin: number | null } }) {
+export function ProductPurchase({ product, compact = false, onAdded, livePreview = false, bulk, hideSecure = false }: { /** Phase 7: the editable trust badges already say it. */ hideSecure?: boolean; product: ProductDetail; compact?: boolean; onAdded?: () => void; livePreview?: boolean; bulk?: { tiers: boolean; quoteMin: number | null } }) {
   const router = useRouter();
   const { addToCart, wishlist, toggleWishlist } = useShop();
   const firstAvailable = product.variants.find((v) => v.available) ?? product.variants[0];
@@ -312,7 +312,7 @@ export function ProductPurchase({ product, compact = false, onAdded, livePreview
       {!compact && (
         <ul className="grid gap-3 text-sm text-muted sm:grid-cols-3">
           <li className="flex items-center gap-2"><PackageCheck className="h-4 w-4 text-accent-ink" /> {product.leadTimeDays ? `Printed to order · ships in ~${product.leadTimeDays + 1} days` : "Ready to ship"}</li>
-          <li className="flex items-center gap-2"><ShieldCheck className="h-4 w-4 text-accent-ink" /> Secure payment</li>
+          {!hideSecure && <li className="flex items-center gap-2"><ShieldCheck className="h-4 w-4 text-accent-ink" /> Secure payment</li>}
           <li className="flex items-center gap-2"><Truck className="h-4 w-4 text-accent-ink" /> Pan-India delivery</li>
         </ul>
       )}

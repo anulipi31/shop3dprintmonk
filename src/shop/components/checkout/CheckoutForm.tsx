@@ -13,6 +13,8 @@ import { formatINR } from "@/shop/lib/money";
 import { checkoutSchema, fieldErrors } from "@/shop/lib/validation";
 import type { PublicCart } from "@/shop/server/serialize";
 import { track } from "@/lib/analytics";
+import type { Badge } from "@/shop/lib/support";
+import { TrustBadges } from "../TrustBadges";
 import { shopEvent } from "@/shop/lib/events-client";
 import { api, ApiError } from "../api";
 import { CouponBox, SummaryRows } from "../CartPage";
@@ -38,6 +40,8 @@ export type CheckoutFeatures = {
   pinAutofill: boolean; otp: { enabled: boolean; phone: boolean }; cartReminders: boolean; whatsappReminder: boolean; whatsappUpdates?: boolean;
   /** Phase 5 gift options (null = off). */
   gift?: { message: boolean; maxMessage: number; wrap: boolean; wrapPrice: number } | null;
+  /** Phase 7 trust badges (empty = off). */
+  badges?: Badge[];
 };
 const NO_FEATURES: CheckoutFeatures = { pinAutofill: false, otp: { enabled: false, phone: false }, cartReminders: false, whatsappReminder: false, whatsappUpdates: false };
 type PlaceResult = { orderNumber: string; accessKey: string; redirect: string; payment: Parameters<typeof payWithRazorpay>[0] | null };
@@ -512,6 +516,7 @@ export function CheckoutForm({ customer, addresses, gstEnabled, codFee, features
           </button>
         )}
         <p className="flex items-center justify-center gap-2 text-xs text-muted"><ShieldCheck className="h-4 w-4" /> Payments are processed by Razorpay. We never see or store card details.</p>
+        {features.badges && features.badges.length > 0 && <TrustBadges badges={features.badges} compact />}
       </aside>
     </form>
   );

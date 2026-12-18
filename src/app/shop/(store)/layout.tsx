@@ -3,6 +3,7 @@ import { CartDrawer } from "@/shop/components/CartDrawer";
 import { ShopFooter } from "@/shop/components/ShopFooter";
 import { ShopHeader, type NavCategory } from "@/shop/components/ShopHeader";
 import { ShopProvider } from "@/shop/components/ShopProvider";
+import { ChatButton } from "@/shop/components/ChatButton";
 import { JsonLd } from "@/components/ui/JsonLd";
 import { SHOP_URL, shopUrl } from "@/shop/config";
 import { getBanners, getCategories } from "@/shop/server/catalog";
@@ -34,6 +35,9 @@ export default async function StoreLayout({ children }: { children: React.ReactN
       )}
       <main id="main" className="min-h-[60vh]">{children}</main>
       <ShopFooter settings={settings} categories={categories} />
+      {settings.support.chatEnabled && settings.store.whatsapp && (
+        <ChatButton number={settings.store.whatsapp} messages={{ general: settings.support.chatMessage, product: settings.support.chatProductMessage, order: settings.support.chatOrderMessage }} />
+      )}
       <CartDrawer />
       <JsonLd
         data={{

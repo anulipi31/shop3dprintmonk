@@ -73,6 +73,22 @@ export const SETTINGS_SECTIONS: { section: SettingsSection; title: string; field
     ],
   },
   {
+    section: "support", title: "Help & trust",
+    fields: [
+      { key: "chatEnabled", label: "Show the WhatsApp chat button (uses the WhatsApp number in Store details)", type: "bool" },
+      { key: "chatMessage", label: "Chat message (other pages)" },
+      { key: "chatProductMessage", label: "Chat message on product pages", hint: "{{product}} = product name, {{link}} = product page" },
+      { key: "chatOrderMessage", label: "Chat message on order pages", hint: "{{order_number}} = the order number" },
+      { key: "faqEnabled", label: "Show product FAQs (edit them in Product FAQs)", type: "bool" },
+      { key: "trustBadgesEnabled", label: "Show trust badges near Add to cart and at checkout", type: "bool" },
+      { key: "badgeMadeIn", label: "Badge: made in", hint: "Empty = hide this badge" },
+      { key: "badgeSecure", label: "Badge: secure payment" },
+      { key: "badgeReturns", label: "Badge: returns" },
+      { key: "badgeInvoice", label: "Badge: GST invoice" },
+      { key: "trackEnabled", label: "Track my order page (order number + mobile number)", type: "bool" },
+    ],
+  },
+  {
     section: "production", title: "Production & shipping labels",
     fields: [
       { key: "deductFilament", label: "Take filament off the assigned spool when an order starts printing", type: "bool", hint: "Uses each variant's grams per unit (Filament → Material usage). Once per item." },

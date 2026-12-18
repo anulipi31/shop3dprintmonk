@@ -242,6 +242,26 @@ export const productionSettingsSchema = z.object({
   analyticsRetentionDays: z.number().int().min(30).max(730).default(395),
 });
 
+/** Phase 7: WhatsApp chat button, product FAQ, trust badges and order tracking. */
+const line = (max: number, def: string) => z.string().trim().max(max).default(def);
+export const supportSettingsSchema = z.object({
+  /** Floating WhatsApp button (needs the WhatsApp number in Store details). */
+  chatEnabled: z.boolean().default(true),
+  chatMessage: line(300, "Hi 3D PRINTMONK, I have a question about your shop."),
+  /** {{product}} and {{link}} are filled in on product pages. */
+  chatProductMessage: line(300, "Hi 3D PRINTMONK, I have a question about {{product}}: {{link}}"),
+  /** {{order_number}} is filled in on order pages. */
+  chatOrderMessage: line(300, "Hi 3D PRINTMONK, I have a question about my order {{order_number}}."),
+  faqEnabled: z.boolean().default(true),
+  trustBadgesEnabled: z.boolean().default(true),
+  badgeMadeIn: line(80, "Printed in our Delhi print farm"),
+  badgeSecure: line(80, "Secure payment: UPI, cards, net banking"),
+  badgeReturns: line(80, "Easy returns if it arrives damaged or wrong"),
+  badgeInvoice: line(80, "GST invoice with every order"),
+  /** /track: order number + mobile number → order status. */
+  trackEnabled: z.boolean().default(true),
+});
+
 export const settingsSchemas = {
   store: storeSettingsSchema,
   tax: taxSettingsSchema,
@@ -254,6 +274,7 @@ export const settingsSchemas = {
   afterSales: afterSalesSettingsSchema,
   marketing: marketingSettingsSchema,
   production: productionSettingsSchema,
+  support: supportSettingsSchema,
 } as const;
 
 export type SettingsSection = keyof typeof settingsSchemas;

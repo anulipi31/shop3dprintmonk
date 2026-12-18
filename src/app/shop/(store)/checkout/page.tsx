@@ -1,4 +1,5 @@
 import { Lock } from "lucide-react";
+import { trustBadges } from "@/shop/lib/support";
 import { CheckoutForm, type SavedAddress } from "@/shop/components/checkout/CheckoutForm";
 import { noIndex } from "@/shop/seo";
 import { getCustomer } from "@/shop/server/auth/customer";
@@ -40,6 +41,7 @@ export default async function CheckoutPage() {
           gift: settings.marketing.giftOptionsEnabled || settings.marketing.giftWrapEnabled
             ? { message: settings.marketing.giftOptionsEnabled, maxMessage: settings.marketing.giftMessageMaxLength, wrap: settings.marketing.giftWrapEnabled, wrapPrice: settings.marketing.giftWrapPrice }
             : null,
+          badges: trustBadges(settings.support),
         }}
       />
     </div>

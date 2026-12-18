@@ -46,7 +46,7 @@ export default async function SettingsAdmin() {
         {s.afterSales.whatsappOrderUpdates && !messagingIntegrations.whatsapp && <p className="mt-3 text-xs text-muted">WhatsApp order updates are on, but WhatsApp isn&apos;t configured: printing, photo and out-for-delivery updates go by email instead.</p>}
         {!shopIntegrations.razorpay && <div className="mt-3"><Notice tone="warning">Set RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET and RAZORPAY_WEBHOOK_SECRET to accept online payments.</Notice></div>}
       </div>
-      <div className="grid max-w-4xl gap-6">
+      <div className="grid max-w-4xl grid-cols-1 gap-6">
         {SETTINGS_SECTIONS.map((sec) => <SettingsSectionForm key={sec.section} section={sec.section} title={sec.title} fields={sec.fields} value={s[sec.section] as unknown as Record<string, unknown>} />)}
         <ShippingMethodsForm value={s.shipping} />
       </div>

@@ -5,7 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useState, useTransition, type ReactNode } from "react";
 import {
   Link2,
-  BarChart3, Boxes, FolderTree, Image as ImageIcon, Layers, BellRing, LoaderCircle, LogOut, Menu, MessageSquare, MessageSquareText, Package, Factory, Disc3, LineChart, PartyPopper, Sparkles, Percent, RotateCcw, Settings, ShoppingCart, Users, UserCog, Warehouse, X,
+  BarChart3, Boxes, FolderTree, Image as ImageIcon, Layers, BellRing, LoaderCircle, LogOut, Menu, MessageSquare, MessageSquareText, Package, Factory, Disc3, LineChart, CircleHelp, PartyPopper, Sparkles, Percent, RotateCcw, Settings, ShoppingCart, Users, UserCog, Warehouse, X,
 } from "lucide-react";
 import { shopHref } from "@/shop/config";
 import type { ActionResult } from "@/shop/server/admin/action";
@@ -18,6 +18,7 @@ const NAV = [
   { href: "/returns", label: "Returns", icon: RotateCcw, perm: "orders" },
   { href: "/products", label: "Products", icon: Package, perm: "products" },
   { href: "/categories", label: "Categories", icon: FolderTree, perm: "products" },
+  { href: "/faqs", label: "Product FAQs", icon: CircleHelp, perm: "products" },
   { href: "/inventory", label: "Inventory", icon: Warehouse, perm: "inventory" },
   { href: "/customers", label: "Customers", icon: Users, perm: "customers" },
   { href: "/marketing", label: "Points & referrals", icon: Sparkles, perm: "customers" },
