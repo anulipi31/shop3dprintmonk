@@ -9,7 +9,7 @@ import { round2 } from "./money";
 export function resolveCustomization(
   options: CustomizationOption[],
   input: unknown,
-): { ok: true; value: CustomizationInput; surcharge: number; labels: { label: string; value: string }[]; key: string } | { ok: false; error: string } {
+): { ok: true; value: CustomizationInput; surcharge: number; labels: { label: string; value: string }[]; key: string } | { ok: false; error: string; field?: string } {
   const raw = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
   const value: CustomizationInput = {};
   const labels: { label: string; value: string }[] = [];
@@ -18,7 +18,11 @@ export function resolveCustomization(
   for (const opt of options) {
     const v = raw[opt.id];
     if (opt.type === "text") {
-      const text = typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f<>]/g, "").trim() : "";
+      // Invisible control characters are dropped; visible characters we can't engrave are refused
+      // (never silently removed), so the customer sees exactly what will be made.
+      const text = typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]/g, "").trim() : "";
+      const bad = unengravableChars(text);
+      if (bad.length) return { ok: false, error: unengravableMessage(bad), field: opt.id };
       if (!text) {
         if (opt.required) return { ok: false, error: `Please fill in “${opt.label}”.` };
         continue;
@@ -61,3 +65,14 @@ export function parseCustomizationOptions(raw: unknown): CustomizationOption[] {
   }
   return out;
 }
+
+/** Shown wherever a personalised item meets "online payments are off" (personalised items must be prepaid). */
+export const PERSONALISED_NEEDS_ONLINE_PAYMENT = "Personalised items need online payment, which is temporarily unavailable.";
+
+/** Characters we refuse in personalisation text (they would be mistaken for markup in our systems). */
+const UNENGRAVABLE = ["<", ">"];
+
+/** The disallowed characters present in `text`, in a stable order. */
+export const unengravableChars = (text: string) => UNENGRAVABLE.filter((c) => text.includes(c));
+
+export const unengravableMessage = (chars: string[]) => `These characters can't be engraved: ${chars.join(" ")}`;

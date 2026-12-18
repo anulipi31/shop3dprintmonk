@@ -9,6 +9,7 @@ import { ORDER_STATUS_LABEL, PAYMENT_STATUS_LABEL, statusTone } from "@/shop/lib
 import { noIndex } from "@/shop/seo";
 import { getCustomer } from "@/shop/server/auth/customer";
 import { listCustomerOrders } from "@/shop/server/orders";
+import { formatDeliveryDate } from "@/shop/lib/delivery";
 
 export const metadata = noIndex("My orders");
 
@@ -62,7 +63,7 @@ function TrackingLine({ order: o }: { order: ListedOrder }) {
   const s = [...o.shipments].sort((a, b) => a.created_at.localeCompare(b.created_at)).at(-1);
   if (!s?.tracking_number) {
     if (["payment_confirmed", "processing", "ready_for_shipment"].includes(o.status))
-      return <p className="mt-1.5 flex items-center gap-1.5 text-xs text-muted"><Truck className="h-3.5 w-3.5" /> Being prepared{o.estimated_delivery_to ? ` · expected by ${new Date(o.estimated_delivery_to).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}` : ""}</p>;
+      return <p className="mt-1.5 flex items-center gap-1.5 text-xs text-muted"><Truck className="h-3.5 w-3.5" /> Being prepared{o.estimated_delivery_to ? ` · expected by ${formatDeliveryDate(o.estimated_delivery_to)}` : ""}</p>;
     return null;
   }
   const latest = s.last_status ?? s.status.replace(/_/g, " ");

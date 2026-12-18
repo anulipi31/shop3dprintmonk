@@ -1,8 +1,9 @@
 import Image from "next/image";
 import { Check, CircleCheck, Download, FileText } from "lucide-react";
 import { shopHref } from "@/shop/config";
+import { formatDeliveryRange } from "@/shop/lib/delivery";
 import { formatINR } from "@/shop/lib/money";
-import { customerCanCancel, ORDER_STATUS_LABEL, PAYMENT_STATUS_LABEL, statusTone, TRACKING_STEPS } from "@/shop/lib/order-status";
+import { customerCanCancel, ORDER_STATUS_LABEL, PAYMENT_STATUS_LABEL, statusTone, trackingStepLabel, TRACKING_STEPS } from "@/shop/lib/order-status";
 import type { OrderRow } from "@/shop/server/orders";
 import { publicShipments } from "@/shop/server/shipping/public";
 import { Badge, Notice, ProductPlaceholder, type Tone } from "../ui";
@@ -56,12 +57,12 @@ export function OrderDetail({ order: o, accessKey, justPlaced }: { order: OrderR
             {TRACKING_STEPS.map((s, i) => (
               <li key={s} className="flex flex-col items-center text-center">
                 <span className={`inline-flex h-9 w-9 items-center justify-center rounded-full ${reached(i) ? "bg-accent text-ink-950" : "bg-paper-2 text-ink-400"}`}>{reached(i) ? <Check className="h-4 w-4" /> : i + 1}</span>
-                <span className={`mt-2 text-xs ${reached(i) ? "font-semibold" : "text-muted"}`}>{ORDER_STATUS_LABEL[s]}</span>
+                <span className={`mt-2 text-xs ${reached(i) ? "font-semibold" : "text-muted"}`}>{trackingStepLabel(s, o)}</span>
               </li>
             ))}
           </ol>
           {o.estimated_delivery_to && !["delivered"].includes(o.status) && (
-            <p className="mt-5 text-center text-sm">Estimated delivery: <strong>{new Date(o.estimated_delivery_from ?? o.estimated_delivery_to).toLocaleDateString("en-IN", { day: "numeric", month: "short" })} – {new Date(o.estimated_delivery_to).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}</strong></p>
+            <p className="mt-5 text-center text-sm">Estimated delivery: <strong>{formatDeliveryRange(o.estimated_delivery_from, o.estimated_delivery_to)}</strong></p>
           )}
         </section>
       )}

@@ -60,3 +60,18 @@ export const statusTone = (s: string) =>
 
 /** Customers may cancel themselves only before the order is being made. */
 export const customerCanCancel = (s: OrderStatus) => s === "pending_payment" || s === "payment_confirmed";
+
+/**
+ * Shipment status to store when the admin also marks the order as shipped: a parcel that is still
+ * "pending"/"packed" becomes "shipped"; a later courier status the admin picked is kept.
+ */
+export const shipmentStatusWhenOrderShipped = (picked: string) => (picked === "pending" || picked === "packed" ? "shipped" : picked);
+
+/**
+ * Label for a step of the customer's order timeline. For cash on delivery the first step isn't a
+ * payment: it reads "Order confirmed · pay on delivery" until the cash is collected.
+ */
+export function trackingStepLabel(step: OrderStatus, order: { payment_method: string; payment_status: PaymentStatus }): string {
+  if (step === "payment_confirmed" && order.payment_method === "cod") return order.payment_status === "paid" ? "Payment received" : "Order confirmed · pay on delivery";
+  return ORDER_STATUS_LABEL[step];
+}

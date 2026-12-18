@@ -6,6 +6,8 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { Banknote, CreditCard, LoaderCircle, Lock, ShieldCheck, Truck } from "lucide-react";
 import { shopHref } from "@/shop/config";
+import { PERSONALISED_NEEDS_ONLINE_PAYMENT } from "@/shop/lib/customization";
+import { formatDeliveryRange } from "@/shop/lib/delivery";
 import { formatINR } from "@/shop/lib/money";
 import { checkoutSchema, fieldErrors } from "@/shop/lib/validation";
 import type { PublicCart } from "@/shop/server/serialize";
@@ -27,10 +29,7 @@ type Quote = {
 };
 type PlaceResult = { orderNumber: string; accessKey: string; redirect: string; payment: Parameters<typeof payWithRazorpay>[0] | null };
 
-const eta = (from: string, to: string) => {
-  const f = new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short" });
-  return from === to ? f.format(new Date(to)) : `${f.format(new Date(from))} – ${f.format(new Date(to))}`;
-};
+const eta = (from: string, to: string) => formatDeliveryRange(from, to);
 
 export function CheckoutForm({ customer, addresses, gstEnabled, codFee }: { customer: { email: string; fullName: string; phone: string | null } | null; addresses: SavedAddress[]; gstEnabled: boolean; codFee: number }) {
   const router = useRouter();
@@ -250,6 +249,14 @@ export function CheckoutForm({ customer, addresses, gstEnabled, codFee }: { cust
         <Section n={5} title="Payment">
           {!quote ? (
             <Skeleton className="h-24" />
+          ) : !quote.razorpayAvailable && !quote.cod.available ? (
+            <Notice tone="warning">
+              {quote.cart.personalisedBlocked ? (
+                <><strong>{PERSONALISED_NEEDS_ONLINE_PAYMENT}</strong> Personalised items are made just for you, so they must be paid for online. Go back to your cart and remove or save them for later to pay cash on delivery, or try again later.</>
+              ) : (
+                <><strong>No payment method is available for this order right now.</strong> {quote.cod.reason} Online payment is temporarily unavailable — please try again later.</>
+              )}
+            </Notice>
           ) : (
             <div className="grid gap-2">
               <label className={`flex items-center gap-4 rounded-xl border p-4 ${!quote.razorpayAvailable ? "cursor-not-allowed opacity-50" : "cursor-pointer"} ${payment === "razorpay" ? "border-accent ring-2 ring-accent/20" : "border-line"}`}>

@@ -20,7 +20,11 @@ export async function adminAction<T>(perm: Permission, name: string, fn: (admin:
     await audit(admin.id, name, r.entity, r.entityId, r.details);
     return { ok: true, message: r.message, data: r.data };
   } catch (e) {
-    if (e instanceof ShopError) return { ok: false, error: e.message, fields: e.fields };
+    if (e instanceof ShopError) {
+      // Expected refusals (validation, conflicts) are logged quietly; server faults loudly.
+      (e.status >= 500 ? console.error : console.warn)(`[shop admin] ${name} refused (${e.status} ${e.code}):`, e.message);
+      return { ok: false, error: e.message, fields: e.fields };
+    }
     if (e instanceof ZodError) return { ok: false, error: "Please check the highlighted fields.", fields: fieldErrors(e) };
     console.error(`[shop admin] ${name} failed:`, e);
     return { ok: false, error: e instanceof Error ? e.message : "Something went wrong." };

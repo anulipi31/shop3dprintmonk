@@ -17,11 +17,19 @@ import { addEvent, cancelOrder, getOrderById, refundOrder, updateOrderStatus, up
 import { saveSettings, getSettings } from "../settings";
 import { shiprocket } from "../shipping";
 import { syncByAwbs, syncOrderTracking } from "../shipping/tracking";
+import { shipmentStatusWhenOrderShipped } from "@/shop/lib/order-status";
 import { adminAction, revalidateStore } from "./action";
 import { deleteOrArchiveProduct, importProductsCsv, saveProduct } from "./products";
 
 const uuid = z.uuid();
 const revalidateAdmin = () => revalidatePath(`${SHOP_ROUTE}/admin`, "layout");
+/** After an order changes: its page, the orders list and the dashboard (plus the whole admin layout). */
+const revalidateOrder = (orderId: string) => {
+  revalidatePath(`${SHOP_ROUTE}/admin/orders/${orderId}`);
+  revalidatePath(`${SHOP_ROUTE}/admin/orders`);
+  revalidatePath(`${SHOP_ROUTE}/admin`);
+  revalidateAdmin();
+};
 
 // ── Products ─────────────────────────────────────────────────────────────
 export async function saveProductAction(input: unknown) {
@@ -174,9 +182,11 @@ export async function saveSettingsAction(section: SettingsSection, value: unknow
 export async function orderStatusAction(orderId: string, status: string, note?: string) {
   return adminAction("orders", "order.status", async (admin) => {
     const s = z.enum(ORDER_STATUSES).parse(status);
-    await updateOrderStatus(uuid.parse(orderId), s, `admin:${admin.fullName}`, note?.slice(0, 500) || null);
-    revalidateAdmin();
-    return { message: "Order updated.", entity: "order", entityId: orderId, details: { status: s } };
+    const before = await getOrderById(uuid.parse(orderId));
+    const after = await updateOrderStatus(uuid.parse(orderId), s, `admin:${admin.fullName}`, note?.slice(0, 500) || null);
+    revalidateOrder(orderId);
+    const already = before?.status === s;
+    return { message: already ? `Order is already ${s.replace(/_/g, " ")}.` : "Order updated.", data: { status: after.status }, entity: "order", entityId: orderId, details: { status: s, alreadyInStatus: already } };
   });
 }
 
@@ -193,19 +203,21 @@ export async function shipmentAction(orderId: string, input: unknown) {
       })
       .parse(input);
     const id = uuid.parse(orderId);
-    await upsertShipment(id, s, `admin:${admin.fullName}`);
-    if (s.markOrderShipped) {
-      const o = await getOrderById(id);
-      if (o && ["payment_confirmed", "processing", "ready_for_shipment"].includes(o.status)) await updateOrderStatus(id, "shipped", `admin:${admin.fullName}`, null);
-    }
+    const o = s.markOrderShipped ? await getOrderById(id) : null;
+    const shipOrder = !!o && ["payment_confirmed", "processing", "ready_for_shipment"].includes(o.status);
+    // Marking the order shipped means the parcel has left: record the shipment as shipped too,
+    // unless the admin picked a later courier status (in transit, out for delivery…).
+    const shipment = { ...s, status: shipOrder ? shipmentStatusWhenOrderShipped(s.status) : s.status };
+    await upsertShipment(id, shipment, `admin:${admin.fullName}`);
+    if (shipOrder) await updateOrderStatus(id, "shipped", `admin:${admin.fullName}`, null);
     // Delhivery AWBs: pull live tracking straight away (may also advance the order automatically).
     let synced = "";
     if (s.trackingNumber && /delhivery/i.test(s.carrier ?? "") && shopIntegrations.delhivery) {
       const r = await syncByAwbs([s.trackingNumber]).catch(() => ({ updated: 0, errors: 1 }));
       synced = r.updated ? " Live Delhivery tracking loaded." : " Delhivery hasn't reported this AWB yet — it will sync automatically.";
     }
-    revalidateAdmin();
-    return { message: (s.markOrderShipped ? "Shipment saved and customer notified." : "Shipment saved.") + synced, entity: "order", entityId: orderId };
+    revalidateOrder(orderId);
+    return { message: (shipOrder ? "Shipment saved and customer notified." : "Shipment saved.") + synced, data: { shipmentStatus: shipment.status }, entity: "order", entityId: orderId };
   });
 }
 

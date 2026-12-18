@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { ArrowLeft, Bookmark, LoaderCircle, ShieldCheck, ShoppingBag, Tag, Trash2, X } from "lucide-react";
 import { shopHref } from "@/shop/config";
+import { PERSONALISED_NEEDS_ONLINE_PAYMENT } from "@/shop/lib/customization";
 import { formatINR } from "@/shop/lib/money";
 import type { PublicCart } from "@/shop/server/serialize";
 import { api, ApiError } from "./api";
@@ -144,6 +145,7 @@ function CartSummary({ cart }: { cart: PublicCart }) {
       <CouponBox cart={cart} />
       <SummaryRows cart={cart} />
       {cart.hasIssues && <Notice tone="warning">Please fix the highlighted items before checking out.</Notice>}
+      {cart.personalisedBlocked && <Notice tone="warning">{PERSONALISED_NEEDS_ONLINE_PAYMENT} Remove the personalised items to pay cash on delivery, or save them for later.</Notice>}
       {cart.hasIssues ? (
         <span aria-disabled="true" className="flex h-13 w-full cursor-not-allowed items-center justify-center rounded-full bg-accent/50 font-semibold text-ink-950">Proceed to checkout</span>
       ) : (

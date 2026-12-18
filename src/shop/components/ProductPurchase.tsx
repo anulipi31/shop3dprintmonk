@@ -1,10 +1,13 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useMemo, useReducer, useState } from "react";
 import { Check, Heart, LoaderCircle, MapPin, PackageCheck, ShieldCheck, Truck } from "lucide-react";
 import { shopHref } from "@/shop/config";
+import { PINCODE_RE } from "@/shop/lib/india";
+import { unengravableChars, unengravableMessage } from "@/shop/lib/customization";
 import { formatINR } from "@/shop/lib/money";
+import { initialPinCheck, pinCheckReducer, type PinResult } from "@/shop/lib/pin-check";
 import type { CustomizationInput, ProductDetail, VariantView } from "@/shop/lib/types";
 import { track } from "@/lib/analytics";
 import { api, ApiError } from "./api";
@@ -60,6 +63,7 @@ export function ProductPurchase({ product, compact = false, onAdded }: { product
     for (const o of product.customization) {
       const v = custom[o.id];
       if (o.type === "text" && o.required && !(typeof v === "string" && v.trim())) e[o.id] = `Please fill in ${o.label.toLowerCase()}`;
+      if (o.type === "text" && typeof v === "string" && unengravableChars(v).length) e[o.id] = unengravableMessage(unengravableChars(v));
       if (o.type === "select" && o.required && !v) e[o.id] = `Please choose ${o.label.toLowerCase()}`;
     }
     setErrors(e);
@@ -131,7 +135,17 @@ export function ProductPurchase({ product, compact = false, onAdded }: { product
                     {o.label} {o.required ? <span className="text-danger">*</span> : <span className="font-normal text-muted">(optional)</span>}
                     {o.priceDelta > 0 && <span className="ml-1 font-normal text-muted">+{formatINR(o.priceDelta)}</span>}
                   </label>
-                  <input id={`c-${o.id}`} className="input" maxLength={o.maxLength} placeholder={o.placeholder} value={(custom[o.id] as string) ?? ""} onChange={(e) => setCustom((c) => ({ ...c, [o.id]: e.target.value }))} aria-invalid={!!errors[o.id]} />
+                  <input id={`c-${o.id}`} className="input" maxLength={o.maxLength} placeholder={o.placeholder} value={(custom[o.id] as string) ?? ""} onChange={(e) => {
+                    const v = e.target.value;
+                    setCustom((c) => ({ ...c, [o.id]: v }));
+                    // Tell the customer straight away rather than changing their text.
+                    const bad = unengravableChars(v);
+                    setErrors((er) => {
+                      const rest = { ...er };
+                      delete rest[o.id];
+                      return bad.length ? { ...rest, [o.id]: unengravableMessage(bad) } : rest;
+                    });
+                  }} aria-invalid={!!errors[o.id]} aria-describedby={errors[o.id] ? `c-${o.id}-err` : undefined} />
                   <p className="field-hint">{((custom[o.id] as string) ?? "").length}/{o.maxLength} characters{o.help ? ` · ${o.help}` : ""}</p>
                 </>
               )}
@@ -153,7 +167,7 @@ export function ProductPurchase({ product, compact = false, onAdded }: { product
                   {o.label} {o.priceDelta > 0 && <span className="text-muted">+{formatINR(o.priceDelta)}</span>}
                 </label>
               )}
-              {errors[o.id] && <p className="field-error" role="alert">{errors[o.id]}</p>}
+              {errors[o.id] && <p id={`c-${o.id}-err`} className="field-error" role="alert">{errors[o.id]}</p>}
             </div>
           ))}
         </div>
@@ -197,32 +211,27 @@ export function ProductPurchase({ product, compact = false, onAdded }: { product
 }
 
 function DeliveryChecker({ leadDays }: { leadDays: number }) {
-  const [pin, setPin] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [res, setRes] = useState<{ serviceable: boolean; message: string; cod: boolean; options: { id: string; label: string; eta: string }[] } | null>(null);
-  const [err, setErr] = useState<string | null>(null);
+  const [st, dispatch] = useReducer(pinCheckReducer, initialPinCheck);
+  const { pin, busy, result: res, error: err } = st;
   return (
     <div className="rounded-2xl border border-line bg-white p-4">
       <form
         className="flex gap-2"
         onSubmit={async (e) => {
           e.preventDefault();
-          if (!/^[1-9]\d{5}$/.test(pin)) return setErr("Enter a valid 6-digit PIN code");
-          setBusy(true);
-          setErr(null);
+          dispatch({ type: "submit" });
+          if (!PINCODE_RE.test(pin)) return;
           try {
-            setRes(await api(`/pincode?pin=${pin}&lead=${leadDays}`));
+            dispatch({ type: "resolved", pin, result: await api<PinResult>(`/pincode?pin=${pin}&lead=${leadDays}`) });
           } catch (x) {
-            setErr(x instanceof ApiError ? x.message : "Couldn't check right now.");
-          } finally {
-            setBusy(false);
+            dispatch({ type: "failed", pin, error: x instanceof ApiError ? x.message : "Couldn't check right now." });
           }
         }}
       >
         <label htmlFor="pdp-pin" className="sr-only">Delivery PIN code</label>
         <div className="relative flex-1">
           <MapPin className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
-          <input id="pdp-pin" inputMode="numeric" maxLength={6} value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, ""))} placeholder="Enter PIN code for delivery date" className="input h-11 py-0 pl-9" />
+          <input id="pdp-pin" inputMode="numeric" maxLength={6} value={pin} onChange={(e) => dispatch({ type: "input", value: e.target.value })} placeholder="Enter PIN code for delivery date" className="input h-11 py-0 pl-9" />
         </div>
         <button type="submit" disabled={busy} className="h-11 rounded-full border border-line px-4 text-sm font-semibold hover:bg-paper">{busy ? "…" : "Check"}</button>
       </form>

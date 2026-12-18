@@ -54,10 +54,10 @@ describe("shipping", () => {
   it("estimates business days, skipping Sundays", () => {
     const s = defaultSettings();
     const m = s.shipping.methods[0]; // 4–7 days + 1 processing
-    const e = deliveryEstimate(m, s, { from: new Date("2026-11-27T10:00:00") }); // Friday
-    expect(e.from.getDay()).not.toBe(0);
+    const e = deliveryEstimate(m, s, { now: new Date("2026-11-27T10:00:00+05:30") }); // Friday
+    expect(new Date(`${e.from}T12:00:00Z`).getUTCDay()).not.toBe(0);
     expect(e.to > e.from).toBe(true);
-    const local = deliveryEstimate(m, s, { local: true, from: new Date("2026-11-27T10:00:00") });
+    const local = deliveryEstimate(m, s, { local: true, now: new Date("2026-11-27T10:00:00+05:30") });
     expect(local.to <= e.to).toBe(true);
   });
   it("builds courier tracking links", () => {

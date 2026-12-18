@@ -97,7 +97,17 @@ export function useAdminAction() {
   function run<T>(fn: () => Promise<ActionResult<T>>, opts: { onOk?: (r: ActionResult<T> & { ok: true }) => void; confirm?: string } = {}) {
     if (opts.confirm && !window.confirm(opts.confirm)) return;
     start(async () => {
-      const r = await fn();
+      let r: ActionResult<T>;
+      try {
+        r = await fn();
+      } catch (e) {
+        // The request itself failed (network drop, function timeout, deploy in progress). The change
+        // may still have been saved, so refresh and say so instead of crashing the whole page.
+        console.error("[admin] action request failed:", e);
+        setResult({ ok: false, error: "We couldn't confirm this change — the connection to the server was interrupted. The page has been refreshed: check the order's status and history before trying again." });
+        router.refresh();
+        return;
+      }
       setResult(r as ActionResult<unknown>);
       if (r.ok) {
         opts.onOk?.(r as ActionResult<T> & { ok: true });

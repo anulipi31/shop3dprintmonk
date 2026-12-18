@@ -8,9 +8,11 @@ import { ProductGallery } from "@/shop/components/ProductGallery";
 import { ProductGrid } from "@/shop/components/ProductCard";
 import { ProductPurchase } from "@/shop/components/ProductPurchase";
 import { ReviewForm } from "@/shop/components/ReviewForm";
-import { Badge, Stars } from "@/shop/components/ui";
+import { Badge, Notice, Stars } from "@/shop/components/ui";
+import { PERSONALISED_NEEDS_ONLINE_PAYMENT } from "@/shop/lib/customization";
 import { breadcrumbJsonLd, productJsonLd, shopMetadata } from "@/shop/seo";
 import { getProduct, getRelatedProducts, getReviews } from "@/shop/server/catalog";
+import { onlinePaymentsAvailable } from "@/shop/server/env";
 import { getSettings } from "@/shop/server/settings";
 
 export const revalidate = 60;
@@ -82,6 +84,9 @@ export default async function ProductPage({ params }: Props) {
             <a href="#reviews" className="mt-3 inline-flex items-center gap-2 text-sm hover:underline"><Stars value={p.ratingAvg} /> {p.ratingAvg.toFixed(1)} · {p.ratingCount} review{p.ratingCount > 1 ? "s" : ""}</a>
           )}
           {p.shortDescription && <p className="lead mt-4">{p.shortDescription}</p>}
+          {p.customization.length > 0 && !onlinePaymentsAvailable(settings) && (
+            <div className="mt-6"><Notice tone="warning">{PERSONALISED_NEEDS_ONLINE_PAYMENT} You can add it to your cart now, but you won&apos;t be able to check out until online payment is back.</Notice></div>
+          )}
           <div className="mt-8"><ProductPurchase product={p} /></div>
           {dims && <p className="mt-6 flex items-center gap-2 text-sm text-muted"><Ruler className="h-4 w-4" /> {dims}{p.weightG ? ` · ${p.weightG} g` : ""}{p.material ? ` · ${p.material}` : ""}</p>}
         </div>

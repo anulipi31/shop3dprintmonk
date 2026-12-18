@@ -112,12 +112,12 @@ describe("customization", () => {
     const r2 = resolveCustomization(opts, { gift: true, font: "B", text: "Ria" });
     expect(r.ok && r2.ok && r.key === r2.key).toBe(true);
   });
-  it("rejects missing/invalid/too long values and strips markup", () => {
+  it("rejects missing/invalid/too long values and markup characters", () => {
     expect(resolveCustomization(opts, { font: "A" }).ok).toBe(false);
     expect(resolveCustomization(opts, { text: "toolong", font: "A" }).ok).toBe(false);
     expect(resolveCustomization(opts, { text: "Ok", font: "Z" }).ok).toBe(false);
     const r = resolveCustomization(opts, { text: "<b>", font: "A" });
-    expect(r.ok && r.value.text).toBe("b");
+    expect(r.ok).toBe(false); // refused with a message, never silently changed
   });
 });
 
