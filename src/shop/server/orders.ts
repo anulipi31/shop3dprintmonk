@@ -2,6 +2,7 @@ import "server-only";
 import { shopUrl } from "@/shop/config";
 import { round2, toPaise, fromPaise } from "@/shop/lib/money";
 import { ORDER_TRANSITIONS, type OrderStatus, type PaymentStatus } from "@/shop/lib/order-status";
+import { stageForStatus } from "@/shop/lib/production";
 import { advanceReceived, amountReceived, paysOnline, type PaymentMethod } from "@/shop/lib/payment";
 import { safeEqual } from "./auth/crypto";
 import { clearCart } from "./cart";
@@ -30,6 +31,8 @@ export type TrackingEvent = { status: string; location: string | null; at: strin
 export type ShipmentRow = {
   id: string; provider: string; carrier: string | null; tracking_number: string | null; tracking_url: string | null; status: string; shipped_at: string | null; delivered_at: string | null; created_at: string;
   last_status: string | null; last_location: string | null; last_event_at: string | null; expected_delivery: string | null; last_synced_at: string | null; sync_error: string | null; events: TrackingEvent[] | null;
+  /** Phase 6: courier label (private storage path) and booked pickup. */
+  label_path?: string | null; pickup_ref?: string | null; pickup_on?: string | null;
 };
 export type OrderRow = {
   id: string; order_number: string; access_key: string; owner_key: string | null; customer_id: string | null; email: string; phone: string; customer_name: string;
@@ -54,6 +57,8 @@ export type OrderRow = {
   /** Phase 5: gift options, loyalty points and referral discount. */
   gift_message?: string | null; gift_wrap?: boolean; gift_wrap_fee?: number; hide_prices?: boolean;
   loyalty_points_redeemed?: number; loyalty_discount?: number; loyalty_points_earned?: number; referral_code?: string | null; referral_discount?: number;
+  /** Phase 6: production queue. */
+  production_stage?: string | null; production_priority?: string | null; production_due_on?: string | null;
   shipping_address: notify.EmailOrder["shipping_address"]; billing_address: notify.EmailOrder["shipping_address"];
   gstin: string | null; business_name: string | null; shipping_method: string; shipping_method_label: string | null;
   estimated_delivery_from: string | null; estimated_delivery_to: string | null;
@@ -239,6 +244,9 @@ export async function updateOrderStatus(orderId: string, next: OrderStatus, acto
   }
   // Starts the return window and the review / "order again" timers.
   if (next === "delivered") patch.delivered_at = new Date().toISOString();
+  // Keep the production board in step when the status is changed elsewhere (order page, bulk actions).
+  const stage = stageForStatus(next, o.production_stage);
+  if (stage && stage !== o.production_stage) { patch.production_stage = stage; patch.production_stage_at = new Date().toISOString(); }
   // Conditional on the status we read: if a second click / courier sync already moved the order,
   // nothing is updated and we stop here — no second history entry, invoice or email.
   const upd = must(await db().from("shop_orders").update(patch).eq("id", orderId).eq("status", o.status).select("id"), "update status");
@@ -279,6 +287,11 @@ export async function updateOrderStatus(orderId: string, next: OrderStatus, acto
       if (pts > 0) await addEvent(orderId, { note: `${pts} loyalty points earned`, actor: "system", visible: true });
     });
   if (next === "payment_confirmed" && o.status === "pending_payment") await afterConfirmed(fresh, true);
+  if (next === "printing")
+    await step("filament", async () => {
+      const { deductFilamentForOrder } = await import("./production");
+      await deductFilamentForOrder(orderId, actor);
+    });
   if (next === "printing" || next === "shipped" || next === "delivered") {
     const { notifyOrderUpdate } = await import("./order-updates");
     await notifyOrderUpdate(fresh, next === "printing" ? "order_printing" : next === "shipped" ? "order_shipped" : "order_delivered");

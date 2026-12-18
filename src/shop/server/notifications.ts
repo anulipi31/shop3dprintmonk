@@ -7,6 +7,8 @@ import { onlineAmountDue } from "@/shop/lib/payment";
 import { isHttpsUrl } from "@/shop/lib/url";
 import { getSettings } from "./settings";
 import { formatDeliveryRange } from "@/shop/lib/delivery";
+import type { Vars } from "@/shop/lib/templates";
+import { customEmail } from "./templates";
 
 /**
  * Transactional shop emails, sent through the site's existing Resend setup
@@ -83,10 +85,21 @@ async function adminRecipients() {
   return s.notifications.adminEmails.length ? s.notifications.adminEmails : serverEnv.businessNotificationEmails;
 }
 
-async function toCustomer(to: string, subject: string, title: string, body: string, text: string, opts: { always?: boolean } = {}): Promise<SendResult> {
+type Tpl = { key: string; vars: Vars; details: string };
+
+async function toCustomer(to: string, subject: string, title: string, body: string, text: string, opts: { always?: boolean; tpl?: Tpl } = {}): Promise<SendResult> {
   const s = await getSettings();
   // Sign-in codes are always sent: the customer can't sign in without them.
   if (!s.notifications.customerEmails && !opts.always) return { ok: false, error: "customer emails disabled in settings" };
+  // Phase 6: wording from Admin → Message templates replaces the opening text; the details stay.
+  if (opts.tpl) {
+    const custom = await customEmail(opts.tpl.key, opts.tpl.vars);
+    if (custom) {
+      subject = custom.subject;
+      body = custom.paragraphs.map((x) => p(x)).join("") + opts.tpl.details;
+      text = `${custom.text}\n\n${text}`;
+    }
+  }
   const support = s.store.supportEmail || s.store.email;
   const res = await sendEmail({
     to: [to],
@@ -130,6 +143,8 @@ export function sendPasswordReset(to: { email: string; fullName: string }, token
 }
 
 // ── Order emails ───────────────────────────────────────────────────────────
+const firstName = (n: string | null | undefined) => (n ?? "").trim().split(/\s+/)[0] || "there";
+const orderVars = (o: EmailOrder) => ({ name: firstName(o.customer_name), order_number: o.order_number, order_link: orderLink(o) });
 /** Partial COD balance still to be paid in cash on delivery. */
 const balanceDue = (o: EmailOrder) => Math.round((o.grand_total - Number(o.advance_amount ?? 0)) * 100) / 100;
 
@@ -137,6 +152,11 @@ export function sendOrderConfirmation(o: EmailOrder) {
   const cod = o.payment_method === "cod";
   const partial = o.payment_method === "cod_advance";
   const eta = formatDeliveryRange(o.estimated_delivery_from, o.estimated_delivery_to, { weekday: false, longMonth: true });
+  const details =
+    itemsTable(o) +
+    `<h2 style="font-size:15px;margin:16px 0 6px">Delivering to</h2><p style="font-size:14px;line-height:1.6;margin:0">${address(o.shipping_address)}</p>` +
+    btn(orderLink(o), "View or track your order");
+  const paymentNote = cod ? `You chose Cash on Delivery — please keep ${formatINR(o.grand_total)} ready when it arrives.` : partial ? `We've received your advance of ${formatINR(Number(o.advance_amount ?? 0))}. Please keep the balance of ${formatINR(balanceDue(o))} ready (cash or UPI) when it arrives.` : "Your payment was successful.";
   return toCustomer(
     o.email,
     `Order confirmed — ${o.order_number}`,
@@ -144,10 +164,9 @@ export function sendOrderConfirmation(o: EmailOrder) {
     p(`Hi ${esc(o.customer_name.split(" ")[0])}, we've received your order <strong>${esc(o.order_number)}</strong> and our print farm is on it.`) +
       p(cod ? `You chose <strong>Cash on Delivery</strong> — please keep ${formatINR(o.grand_total)} ready when it arrives.` : partial ? `We've received your advance of <strong>${formatINR(Number(o.advance_amount ?? 0))}</strong>. Please keep the balance of <strong>${formatINR(balanceDue(o))}</strong> ready (cash or UPI) when it arrives.` : "Your payment was successful.") +
       (eta ? p(`Estimated delivery: <strong>${esc(eta)}</strong>`) : "") +
-      itemsTable(o) +
-      `<h2 style="font-size:15px;margin:16px 0 6px">Delivering to</h2><p style="font-size:14px;line-height:1.6;margin:0">${address(o.shipping_address)}</p>` +
-      btn(orderLink(o), "View or track your order"),
+      details,
     `Order ${o.order_number} confirmed. Total ${formatINR(o.grand_total)}. Track: ${orderLink(o)}`,
+    { tpl: { key: "order_confirmed", vars: { ...orderVars(o), total: formatINR(o.grand_total), payment_note: paymentNote, delivery_estimate: eta ?? "" }, details } },
   );
 }
 
@@ -160,6 +179,7 @@ export function sendPaymentSuccess(o: EmailOrder) {
       (o.invoice_number ? p(`Your GST invoice <strong>${esc(o.invoice_number)}</strong> is available on your order page.`) : "") +
       btn(orderLink(o), "View order & invoice"),
     `Payment of ${formatINR(onlineAmountDue(o))} received for ${o.order_number}. ${orderLink(o)}`,
+    { tpl: { key: "payment_received", vars: { ...orderVars(o), amount: formatINR(onlineAmountDue(o)), invoice_number: o.invoice_number ?? "" }, details: btn(orderLink(o), "View order & invoice") } },
   );
 }
 
@@ -172,20 +192,23 @@ export function sendPaymentFailed(o: EmailOrder) {
       p("Your items are reserved for a short while. You can try again with UPI, card, net banking or another method.") +
       btn(orderLink(o), "Retry payment"),
     `Payment for ${o.order_number} failed. Retry: ${orderLink(o)}`,
+    { tpl: { key: "payment_failed", vars: { ...orderVars(o), amount: formatINR(onlineAmountDue(o)) }, details: btn(orderLink(o), "Retry payment") } },
   );
 }
 
 export function sendOrderShipped(o: EmailOrder, s: { carrier: string | null; tracking_number: string | null; tracking_url: string | null }) {
   if (s.tracking_url && !isHttpsUrl(s.tracking_url)) s = { ...s, tracking_url: null };
+  const details =
+    rows([["Courier", s.carrier], ["Tracking number", s.tracking_number]]) +
+    (s.tracking_url ? btn(s.tracking_url, "Track your package") : btn(orderLink(o), "View order")) +
+    (o.payment_method === "cod" ? small(`Cash on delivery: please keep ${formatINR(o.grand_total)} ready.`) : o.payment_method === "cod_advance" && o.payment_status === "cod_pending" ? small(`Balance on delivery: please keep ${formatINR(balanceDue(o))} ready (cash or UPI).`) : "");
   return toCustomer(
     o.email,
     `Your order ${o.order_number} has shipped`,
     "Your order is on its way",
-    p(`Good news, ${esc(o.customer_name.split(" ")[0])} — order <strong>${esc(o.order_number)}</strong> has been dispatched.`) +
-      rows([["Courier", s.carrier], ["Tracking number", s.tracking_number]]) +
-      (s.tracking_url ? btn(s.tracking_url, "Track your package") : btn(orderLink(o), "View order")) +
-      (o.payment_method === "cod" ? small(`Cash on delivery: please keep ${formatINR(o.grand_total)} ready.`) : o.payment_method === "cod_advance" && o.payment_status === "cod_pending" ? small(`Balance on delivery: please keep ${formatINR(balanceDue(o))} ready (cash or UPI).`) : ""),
+    p(`Good news, ${esc(o.customer_name.split(" ")[0])} — order <strong>${esc(o.order_number)}</strong> has been dispatched.`) + details,
     `Order ${o.order_number} shipped via ${s.carrier ?? "courier"} ${s.tracking_number ?? ""}. ${s.tracking_url ?? orderLink(o)}`,
+    { tpl: { key: "order_shipped", vars: { ...orderVars(o), courier: s.carrier ?? "", tracking_number: s.tracking_number ?? "", tracking_link: s.tracking_url ?? "" }, details } },
   );
 }
 
@@ -198,6 +221,7 @@ export function sendOrderDelivered(o: EmailOrder) {
       p("If anything isn't right, reply to this email within 7 days and we'll sort it out. Reviews help other customers — we'd love to hear what you think.") +
       btn(orderLink(o), "Rate your products"),
     `Order ${o.order_number} delivered. ${orderLink(o)}`,
+    { tpl: { key: "order_delivered", vars: orderVars(o), details: btn(orderLink(o), "Rate your products") } },
   );
 }
 
@@ -208,6 +232,7 @@ export function sendOrderCancelled(o: EmailOrder, reason: string | null, refundN
     "Your order has been cancelled",
     p(`Order <strong>${esc(o.order_number)}</strong> has been cancelled.${reason ? ` Reason: ${esc(reason)}` : ""}`) + (refundNote ? p(esc(refundNote)) : "") + btn(orderLink(o), "View order"),
     `Order ${o.order_number} cancelled. ${refundNote ?? ""}`,
+    { tpl: { key: "order_cancelled", vars: { ...orderVars(o), reason: reason ? `Reason: ${reason}` : "", refund_note: refundNote ?? "" }, details: btn(orderLink(o), "View order") } },
   );
 }
 
@@ -219,6 +244,7 @@ export function sendRefundProcessed(o: EmailOrder, amount: number) {
     p(`We've refunded <strong>${formatINR(amount)}</strong> for order <strong>${esc(o.order_number)}</strong> to your original payment method.`) +
       p("Refunds usually reach your account within 5–7 working days, depending on your bank."),
     `Refund of ${formatINR(amount)} processed for ${o.order_number}.`,
+    { tpl: { key: "refund_processed", vars: { name: firstName(o.customer_name), order_number: o.order_number, amount: formatINR(amount) }, details: "" } },
   );
 }
 
@@ -259,6 +285,18 @@ export async function sendAdminLowStock(items: { name: string; sku: string; stoc
     subject: `Low stock: ${items.map((i) => i.sku).join(", ").slice(0, 120)}`,
     html: layout("Low stock alert", rows(items.map((i) => [`${i.name} (${i.sku})`, `${i.stock} left`])) + btn(shopUrl("/admin/inventory?filter=low"), "Open inventory")),
     text: items.map((i) => `${i.sku}: ${i.stock} left`).join("\n"),
+  });
+}
+
+/** Phase 6: a filament spool dropped to its low-stock weight (sent once per spool until refilled). */
+export async function sendAdminLowFilament(spools: { material: string; colour: string; left: number }[]) {
+  const to = await adminRecipients();
+  if (!to.length || !spools.length) return;
+  await sendEmail({
+    to,
+    subject: `Low filament: ${spools.map((s) => `${s.material} ${s.colour}`).join(", ").slice(0, 120)}`,
+    html: layout("Filament running low", rows(spools.map((s) => [`${s.material} · ${s.colour}`, `${Number(s.left)} g left`])) + btn(shopUrl("/admin/filament"), "Open filament")),
+    text: spools.map((s) => `${s.material} ${s.colour}: ${Number(s.left)} g left`).join("\n"),
   });
 }
 
@@ -309,6 +347,7 @@ export function sendCodConfirmRequest(o: { email: string; customerName: string; 
       btn(o.link, "Confirm my order") +
       small("Didn't place this order? Just ignore this email and it won't be sent."),
     `Please confirm your cash-on-delivery order ${o.orderNumber} (${o.amount} on delivery): ${o.link}`,
+    { tpl: { key: "cod_confirm", vars: { name: firstName(o.customerName), order_number: o.orderNumber, amount: o.amount, confirm_link: o.link }, details: btn(o.link, "Confirm my order") + small("Didn't place this order? Just ignore this email and it won't be sent.") } },
   );
 }
 
@@ -331,22 +370,20 @@ export function sendCartReminder(r: { email: string; name: string | null; items:
   const offer = r.coupon
     ? p(`Here's <strong>${esc(r.coupon.percent)}% off</strong> to finish your order: use code <strong>${esc(r.coupon.code)}</strong> (valid until ${esc(r.coupon.until)}, one use). The link below applies it for you.`)
     : "";
+  const details = `<ul>${list}${more}</ul>` + offer + btn(r.link, "Back to my cart") + small(`We send one reminder only. <a href="${esc(r.unsubscribe)}">Don't send me cart reminders</a>.`);
   return toCustomer(
     r.email,
     "You left something in your cart",
     "Your cart is waiting",
-    p(`Hi ${esc((r.name ?? "").split(" ")[0] || "there")},`) +
-      p("You left these in your cart — they're still there when you're ready:") +
-      `<ul>${list}${more}</ul>` +
-      offer +
-      btn(r.link, "Back to my cart") +
-      small(`We send one reminder only. <a href="${esc(r.unsubscribe)}">Don't send me cart reminders</a>.`),
+    p(`Hi ${esc((r.name ?? "").split(" ")[0] || "there")},`) + p("You left these in your cart — they're still there when you're ready:") + details,
     `You left something in your cart: ${r.link}${r.coupon ? ` — code ${r.coupon.code} for ${r.coupon.percent}% off` : ""}. Stop cart reminders: ${r.unsubscribe}`,
+    { tpl: { key: "cart_reminder", vars: { name: firstName(r.name), cart_link: r.link, coupon_code: r.coupon?.code ?? "", coupon_percent: r.coupon?.percent ?? "" }, details } },
   );
 }
 
 // ── Phase 4: order updates, returns, review requests, reminders ────────────
 const greet = (name: string) => p(`Hi ${esc(name.trim().split(/\s+/)[0] || "there")},`);
+const codeBlock = (code: string) => `<p style="font-size:24px;font-weight:700;letter-spacing:2px;margin:16px 0;font-family:monospace">${esc(code)}</p>`;
 const photoBlock = (url: string | null) =>
   url ? `<p style="margin:16px 0"><img src="${esc(url)}" alt="Photo of your finished item" width="100%" style="max-width:520px;border-radius:12px;display:block"></p>` : "";
 
@@ -357,6 +394,7 @@ export function sendOrderPrinting(o: EmailOrder) {
     "Your order is on the printer",
     greet(o.customer_name) + p(`We've started printing order <strong>${esc(o.order_number)}</strong>. We'll let you know as soon as it ships.`) + btn(orderLink(o), "View order"),
     `Order ${o.order_number} is being printed. ${orderLink(o)}`,
+    { tpl: { key: "order_printing", vars: orderVars(o), details: btn(orderLink(o), "View order") } },
   );
 }
 
@@ -368,6 +406,7 @@ export function sendOrderPhoto(o: EmailOrder, photoUrl: string | null) {
     greet(o.customer_name) + p(`Your order <strong>${esc(o.order_number)}</strong> is printed and checked. Here's a photo before we pack it:`) + photoBlock(photoUrl) +
       p("You can see the photo on your order page too.") + btn(orderLink(o), "View order"),
     `Order ${o.order_number} is printed. See the photo: ${orderLink(o)}`,
+    { tpl: { key: "order_photo", vars: orderVars(o), details: photoBlock(photoUrl) + btn(orderLink(o), "View order") } },
   );
 }
 
@@ -380,6 +419,7 @@ export function sendOrderOutForDelivery(o: EmailOrder) {
     greet(o.customer_name) + p(`Order <strong>${esc(o.order_number)}</strong> is out for delivery and should reach you today.`) +
       (cash ? p("Please keep the cash-on-delivery amount ready.") : "") + btn(orderLink(o), "Track order"),
     `Order ${o.order_number} is out for delivery today. ${orderLink(o)}`,
+    { tpl: { key: "order_out_for_delivery", vars: orderVars(o), details: (cash ? p("Please keep the cash-on-delivery amount ready.") : "") + btn(orderLink(o), "Track order") } },
   );
 }
 
@@ -404,6 +444,7 @@ export function sendReturnUpdate(r: ReturnEmail, status: string, extra: { note?:
     title,
     greet(r.customerName) + p(body) + (extra.note ? p(`<strong>Note from us:</strong> ${esc(extra.note)}`) : "") + btn(r.link, "View request"),
     `${subject}. ${extra.note ? `Note: ${extra.note}. ` : ""}${r.link}`,
+    { tpl: { key: "return_update", vars: { name: firstName(r.customerName), request_type: r.type, return_number: r.returnNumber, order_number: r.orderNumber, status: title.toLowerCase() }, details: (extra.note ? p(`<strong>Note from us:</strong> ${esc(extra.note)}`) : "") + btn(r.link, "View request") } },
   );
 }
 
@@ -416,6 +457,12 @@ export function sendReviewRequest(r: { email: string; customerName: string; orde
       (r.rewardPercent > 0 ? p(`Add a photo and we'll send you <strong>${esc(r.rewardPercent)}% off</strong> your next order once your review is approved.`) : "") +
       btn(r.link, "Write a review") + small("The link works only for your order, no sign-in needed."),
     `Review your order ${r.orderNumber}: ${r.link}`,
+    {
+      tpl: {
+        key: "review_request", vars: { name: firstName(r.customerName), order_number: r.orderNumber, review_link: r.link, reward_percent: r.rewardPercent || "" },
+        details: (r.rewardPercent > 0 ? p(`Add a photo and we'll send you <strong>${esc(r.rewardPercent)}% off</strong> your next order once your review is approved.`) : "") + btn(r.link, "Write a review") + small("The link works only for your order, no sign-in needed."),
+      },
+    },
   );
 }
 
@@ -428,6 +475,7 @@ export function sendReviewReward(r: { email: string; customerName: string; code:
       `<p style="font-size:24px;font-weight:700;letter-spacing:2px;margin:16px 0;font-family:monospace">${esc(r.code)}</p>` +
       p(`<strong>${esc(r.percent)}% off</strong>, one use, valid until ${esc(r.until)}.`) + btn(shopUrl("/"), "Shop now"),
     `Thanks for your review! Code ${r.code} gives ${r.percent}% off (one use, until ${r.until}).`,
+    { tpl: { key: "review_reward", vars: { name: firstName(r.customerName), code: r.code, percent: r.percent, valid_until: r.until }, details: codeBlock(r.code) + p(`<strong>${esc(r.percent)}% off</strong>, one use, valid until ${esc(r.until)}.`) + btn(shopUrl("/"), "Shop now") } },
   );
 }
 
@@ -440,6 +488,7 @@ export function sendReferralReward(r: { email: string; customerName: string; cod
       `<p style="font-size:24px;font-weight:700;letter-spacing:2px;margin:16px 0;font-family:monospace">${esc(r.code)}</p>` +
       p(`<strong>${esc(formatINR(r.amount))} off</strong>, one use, valid until ${esc(r.until)}. Enter it as a coupon at checkout.`) + btn(shopUrl("/"), "Shop now"),
     `Thanks for the referral! Code ${r.code} gives ${formatINR(r.amount)} off (one use, until ${r.until}).`,
+    { tpl: { key: "referral_reward", vars: { name: firstName(r.customerName), code: r.code, amount: formatINR(r.amount), valid_until: r.until }, details: codeBlock(r.code) + p(`<strong>${esc(formatINR(r.amount))} off</strong>, one use, valid until ${esc(r.until)}. Enter it as a coupon at checkout.`) + btn(shopUrl("/"), "Shop now") } },
   );
 }
 

@@ -22,6 +22,8 @@ export default async function StoreLayout({ children }: { children: React.ReactN
   const strip = banners.find((b) => b.placement === "strip")?.title ?? null;
   return (
     <ShopProvider>
+      {/* Phase 6: tells the cookie banner and the event helper that first-party analytics is on. */}
+      {settings.production.analyticsEnabled && <meta name="pm-first-party-analytics" content="on" />}
       <ShopHeader categories={categories} strip={strip} />
       {!shopConfigured() && (
         <div className="container-x pt-4">

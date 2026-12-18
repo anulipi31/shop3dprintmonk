@@ -6,7 +6,9 @@ import { shopHref } from "@/shop/config";
 import { formatINR } from "@/shop/lib/money";
 import { ORDER_STATUS_LABEL, ORDER_STATUSES, PAYMENT_STATUS_LABEL, PAYMENT_STATUSES, statusTone, type OrderStatus, type PaymentStatus, paymentStatusLabel } from "@/shop/lib/order-status";
 import { methodShort } from "@/shop/lib/payment";
-import { requireAdminPage } from "@/shop/server/auth/admin";
+import { OrdersBulkBar, SelectAll } from "@/shop/components/admin/OrdersBulk";
+import { can, requireAdminPage } from "@/shop/server/auth/admin";
+import { labelProviders } from "@/shop/server/labels";
 import { db } from "@/shop/server/db";
 
 export const metadata = { title: "Orders" };
@@ -14,7 +16,7 @@ export const metadata = { title: "Orders" };
 type SP = { q?: string; status?: string; payment?: string; from?: string; to?: string; review?: string; cod?: string; page?: string };
 
 export default async function OrdersAdmin({ searchParams }: { searchParams: Promise<SP> }) {
-  await requireAdminPage("orders");
+  const admin = await requireAdminPage("orders");
   const sp = await searchParams;
   const page = Math.max(1, Number(sp.page) || 1);
   let q = db()
@@ -45,7 +47,12 @@ export default async function OrdersAdmin({ searchParams }: { searchParams: Prom
       <PageTitle
         title="Orders"
         subtitle={`${count ?? 0} orders`}
-        actions={<a href={shopHref(`/admin/api/export?kind=orders${sp.from ? `&from=${sp.from}` : ""}${sp.to ? `&to=${sp.to}` : ""}`)} className="inline-flex h-10 items-center gap-2 rounded-full border border-line bg-white px-4 text-sm font-semibold hover:bg-paper"><Download className="h-4 w-4" /> Export CSV</a>}
+        actions={
+          <span className="flex flex-wrap gap-2">
+            <a href={shopHref(`/admin/api/export?kind=orders${sp.from ? `&from=${sp.from}` : ""}${sp.to ? `&to=${sp.to}` : ""}`)} className="inline-flex h-10 items-center gap-2 rounded-full border border-line bg-white px-4 text-sm font-semibold hover:bg-paper"><Download className="h-4 w-4" /> Export CSV</a>
+            <a href={shopHref(`/admin/api/export?kind=tally${sp.from ? `&from=${sp.from}` : ""}${sp.to ? `&to=${sp.to}` : ""}`)} title="Invoiced orders by invoice date, GST split, HSN and place of supply" className="inline-flex h-10 items-center gap-2 rounded-full border border-line bg-white px-4 text-sm font-semibold hover:bg-paper"><Download className="h-4 w-4" /> Accounting (Tally) CSV</a>
+          </span>
+        }
       />
       <form className="mb-4 flex flex-wrap gap-2" method="get">
         <input name="q" defaultValue={sp.q} placeholder="Order no., name, email or phone" className="input h-10 w-72 py-0 text-sm" />
@@ -57,14 +64,16 @@ export default async function OrdersAdmin({ searchParams }: { searchParams: Prom
         <button className="h-10 rounded-full bg-ink-900 px-5 text-sm font-semibold text-white">Filter</button>
         <Link href={shopHref("/admin/orders")} className="inline-flex h-10 items-center px-3 text-sm text-muted">Reset</Link>
       </form>
+      <OrdersBulkBar couriers={labelProviders()} canProduction={can(admin.role, "production")} />
       <div className="card overflow-x-auto">
-        <table className="w-full min-w-[820px] text-sm">
+        <table className="w-full min-w-[860px] text-sm">
           <thead className="bg-paper text-left text-xs uppercase tracking-wide text-muted">
-            <tr><th className="p-3">Order</th><th className="p-3">Date</th><th className="p-3">Customer</th><th className="p-3">Ship to</th><th className="p-3">Status</th><th className="p-3">Payment</th><th className="p-3 text-right">Total</th></tr>
+            <tr><th className="w-8 p-3"><SelectAll /></th><th className="p-3">Order</th><th className="p-3">Date</th><th className="p-3">Customer</th><th className="p-3">Ship to</th><th className="p-3">Status</th><th className="p-3">Payment</th><th className="p-3 text-right">Total</th></tr>
           </thead>
           <tbody>
             {(data ?? []).map((o) => (
               <tr key={o.id} className="border-t border-line hover:bg-paper/60">
+                <td className="p-3"><input type="checkbox" data-bulk value={o.id} aria-label={`Select ${o.order_number}`} className="h-4 w-4" /></td>
                 <td className="p-3"><Link href={shopHref(`/admin/orders/${o.id}`)} className="font-mono font-semibold hover:text-accent-ink">{o.order_number}</Link>{o.needs_review && <Badge tone="danger" className="ml-2">Review</Badge>}{o.cod_confirm_status === "pending" && !["cancelled", "refunded"].includes(o.status) && <Badge tone={o.cod_confirm_flagged_at ? "danger" : "warning"} className="ml-2">{o.cod_confirm_flagged_at ? "COD unconfirmed" : "Awaiting COD confirm"}</Badge>}{o.cod_confirm_status === "confirmed" && <Badge tone="success" className="ml-2">COD confirmed</Badge>}</td>
                 <td className="p-3 text-muted">{new Date(o.created_at).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" })}</td>
                 <td className="p-3">{o.customer_name}<span className="block text-xs text-muted">{o.email}</span></td>
@@ -74,7 +83,7 @@ export default async function OrdersAdmin({ searchParams }: { searchParams: Prom
                 <td className="p-3 text-right font-semibold">{formatINR(o.grand_total)}</td>
               </tr>
             ))}
-            {!data?.length && <tr><td colSpan={7} className="p-10 text-center text-muted">No orders match.</td></tr>}
+            {!data?.length && <tr><td colSpan={8} className="p-10 text-center text-muted">No orders match.</td></tr>}
           </tbody>
         </table>
       </div>

@@ -17,6 +17,7 @@ import { getAlsoBought, getProduct, getRelatedProducts, getReviews } from "@/sho
 import { bundlesForProduct } from "@/shop/server/bundles";
 import { BundleOffer } from "@/shop/components/BundleOffer";
 import { RecentlyViewed } from "@/shop/components/RecentlyViewed";
+import { TrackEvent } from "@/shop/components/TrackEvent";
 import { onlinePaymentsAvailable } from "@/shop/server/env";
 import { getSettings } from "@/shop/server/settings";
 
@@ -200,6 +201,7 @@ export default async function ProductPage({ params }: Props) {
       )}
 
       {sf.recentlyViewed && <RecentlyViewed currentId={p.id} />}
+      <TrackEvent name="product_view" productId={p.id} />
     </div>
   );
 }

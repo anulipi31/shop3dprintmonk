@@ -13,6 +13,7 @@ import { formatINR } from "@/shop/lib/money";
 import { checkoutSchema, fieldErrors } from "@/shop/lib/validation";
 import type { PublicCart } from "@/shop/server/serialize";
 import { track } from "@/lib/analytics";
+import { shopEvent } from "@/shop/lib/events-client";
 import { api, ApiError } from "../api";
 import { CouponBox, SummaryRows } from "../CartPage";
 import { OtpLoginForm } from "../account/OtpLogin";
@@ -46,6 +47,7 @@ const eta = (from: string, to: string) => formatDeliveryRange(from, to);
 export function CheckoutForm({ customer, addresses, gstEnabled, codFee, features = NO_FEATURES }: { customer: { email: string; fullName: string; phone: string | null } | null; addresses: SavedAddress[]; gstEnabled: boolean; codFee: number; features?: CheckoutFeatures }) {
   const router = useRouter();
   const { refreshCart } = useShop();
+  useEffect(() => shopEvent("checkout_start"), []);
   const defShip = addresses.find((a) => a.isDefaultShipping) ?? addresses[0];
   const defBill = addresses.find((a) => a.isDefaultBilling);
   const [contact, setContact] = useState({ email: customer?.email ?? "", phone: customer?.phone ?? "", fullName: customer?.fullName ?? "" });
@@ -167,6 +169,7 @@ export function CheckoutForm({ customer, addresses, gstEnabled, codFee, features
     const outcome = await payWithRazorpay(result.payment);
     if (outcome.status === "paid") {
       track("shop_purchase", { value: result.payment.amount / 100, currency: "INR" });
+      shopEvent("order");
       await refreshCart();
       router.push(outcome.redirect);
     } else if (outcome.status === "pending") {
@@ -193,6 +196,7 @@ export function CheckoutForm({ customer, addresses, gstEnabled, codFee, features
       const result = await api<PlaceResult>("/checkout/place", { body: payload });
       if (!result.payment) {
         track("shop_purchase", { value: cart?.totals.grandTotal, currency: "INR" });
+        shopEvent("order");
         await refreshCart();
       }
       await pay(result);

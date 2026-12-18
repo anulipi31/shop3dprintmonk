@@ -224,6 +224,24 @@ export const marketingSettingsSchema = z.object({
   shopTheLookTitle: str("Shop the look"),
 });
 
+/** Phase 6: print farm, courier labels and first-party analytics. */
+export const productionSettingsSchema = z.object({
+  /** Take filament off the assigned spool when an order moves to "Printing". */
+  deductFilament: z.boolean().default(false),
+  /** Email the admins once when a spool drops to its low-stock weight. */
+  lowFilamentAlerts: z.boolean().default(true),
+  /** Parcel used when booking a courier (when variants have no weight). */
+  parcelWeightG: z.number().int().min(10).max(30000).default(500),
+  parcelLengthCm: z.number().int().min(1).max(200).default(20),
+  parcelBreadthCm: z.number().int().min(1).max(200).default(15),
+  parcelHeightCm: z.number().int().min(1).max(200).default(10),
+  /** Book the courier pickup for the next working day when a label is created. */
+  schedulePickup: z.boolean().default(true),
+  /** First-party funnel and search analytics (after cookie consent). */
+  analyticsEnabled: z.boolean().default(false),
+  analyticsRetentionDays: z.number().int().min(30).max(730).default(395),
+});
+
 export const settingsSchemas = {
   store: storeSettingsSchema,
   tax: taxSettingsSchema,
@@ -235,6 +253,7 @@ export const settingsSchemas = {
   storefront: storefrontSettingsSchema,
   afterSales: afterSalesSettingsSchema,
   marketing: marketingSettingsSchema,
+  production: productionSettingsSchema,
 } as const;
 
 export type SettingsSection = keyof typeof settingsSchemas;

@@ -46,6 +46,8 @@ export type ShipmentOrder = {
   createdAt: string;
   paymentMethod: "razorpay" | "cod";
   grandTotal: number;
+  /** Cash the courier collects (COD). */
+  codAmount?: number;
   address: { fullName: string; phone: string; line1: string; line2?: string | null; city: string; state: string; pincode: string };
   email: string;
   items: { name: string; sku: string | null; quantity: number; unitPrice: number; hsn: string | null }[];
@@ -91,6 +93,22 @@ export async function createShipment(o: ShipmentOrder) {
     trackingNumber: awb.response?.data?.awb_code ?? null,
     carrier: awb.response?.data?.courier_name ?? "Shiprocket",
   };
+}
+
+/** Label PDF link for a shipment (Shiprocket hosts it). */
+export async function generateLabel(shipmentId: string): Promise<string | null> {
+  const data = await call<{ label_created?: number; label_url?: string }>("/courier/generate/label", { method: "POST", body: JSON.stringify({ shipment_id: [Number(shipmentId)] }) });
+  return data.label_url ?? null;
+}
+
+/** Books the courier pickup; Shiprocket picks the date (normally the next working day). */
+export async function schedulePickup(shipmentId: string): Promise<{ ref: string | null; date: string | null }> {
+  const data = await call<{ pickup_status?: number; response?: { pickup_scheduled_date?: string; pickup_token_number?: string } }>("/courier/generate/pickup", {
+    method: "POST",
+    body: JSON.stringify({ shipment_id: [Number(shipmentId)] }),
+  });
+  const date = data.response?.pickup_scheduled_date?.slice(0, 10) ?? null;
+  return { ref: data.response?.pickup_token_number ?? null, date: date && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : null };
 }
 
 export async function track(awb: string) {

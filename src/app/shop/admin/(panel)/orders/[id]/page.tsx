@@ -6,7 +6,7 @@ import { suggestedRefund } from "@/shop/lib/after-sales";
 import { listReturns, returnPhotoUrls } from "@/shop/server/returns";
 import { IN_PRODUCTION } from "@/shop/lib/order-status";
 import { photoUrl } from "@/shop/server/photos";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { ArrowLeft, Gift } from "lucide-react";
 import { discountRows } from "@/shop/lib/order-totals";
 import { PageTitle } from "@/shop/components/admin/kit";
@@ -20,6 +20,7 @@ import { formatINR } from "@/shop/lib/money";
 import { ORDER_STATUS_LABEL, PAYMENT_STATUS_LABEL, paymentStatusLabel, statusTone } from "@/shop/lib/order-status";
 import { advanceReceived, amountReceived, cashDueOnDelivery, methodLabel } from "@/shop/lib/payment";
 import { can, requireAdminPage } from "@/shop/server/auth/admin";
+import { labelProviders } from "@/shop/server/labels";
 import { shopIntegrations } from "@/shop/server/env";
 import { getOrderById } from "@/shop/server/orders";
 import { customPrintDownloadUrl } from "@/shop/server/custom-print";
@@ -30,8 +31,12 @@ export const metadata = { title: "Order" };
 const dt = (s: string) => new Date(s).toLocaleString("en-IN", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" });
 
 export default async function AdminOrder({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const viewer = await requireAdminPage(null);
+  // Job-sheet QR codes open this page; the production role sees the order's card on the board instead.
+  if (!can(viewer.role, "orders") && can(viewer.role, "production") && /^[0-9a-f-]{36}$/i.test(id)) redirect(shopHref(`/admin/production?order=${id}`));
   const admin = await requireAdminPage("orders");
-  const o = await getOrderById((await params).id);
+  const o = await getOrderById(id);
   if (!o) notFound();
   const refunded = o.refunds.filter((r) => r.status !== "failed").reduce((s, r) => s + r.amount, 0);
   const addr = (a: typeof o.shipping_address) => `${a.fullName}\n${a.line1}${a.line2 ? `, ${a.line2}` : ""}\n${a.city}, ${a.state} ${a.pincode}\n${a.phone}`;
@@ -219,7 +224,7 @@ export default async function AdminOrder({ params }: { params: Promise<{ id: str
           needsReview={o.needs_review}
           shipments={o.shipments}
           canRefund={can(admin.role, "refunds")}
-          shiprocket={shopIntegrations.shiprocket}
+          couriers={labelProviders()}
           delhivery={shopIntegrations.delhivery}
         />
       </div>

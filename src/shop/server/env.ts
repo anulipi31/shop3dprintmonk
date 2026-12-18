@@ -25,6 +25,10 @@ export const shopEnv = {
     apiBase: (process.env.DELHIVERY_API_BASE || "https://track.delhivery.com").replace(/\/$/, ""),
     /** Shared secret Delhivery sends with scan-push webhooks (header or ?token=). */
     webhookSecret: process.env.DELHIVERY_WEBHOOK_SECRET ?? "",
+    /** Phase 6: warehouse (pickup location) name registered in Delhivery One — enables booking shipments and labels. */
+    pickupLocation: process.env.DELHIVERY_PICKUP_LOCATION ?? "",
+    /** Surface (default) or Express. */
+    shippingMode: process.env.DELHIVERY_SHIPPING_MODE === "Express" ? "Express" : "Surface",
   },
   cronSecret: process.env.CRON_SECRET ?? "",
 };
@@ -44,5 +48,9 @@ export const shopIntegrations = {
   },
   get shiprocket() {
     return Boolean(shopEnv.shiprocket.email && shopEnv.shiprocket.password);
+  },
+  /** Booking Delhivery shipments and labels needs the token and a registered pickup location. */
+  get delhiveryShipments() {
+    return Boolean(shopEnv.delhivery.token && shopEnv.delhivery.pickupLocation);
   },
 };

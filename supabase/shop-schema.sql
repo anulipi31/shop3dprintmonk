@@ -1970,6 +1970,264 @@ begin
   return bal + p_points;
 end $$;
 
+-- ── Phase 6: admin and print-farm workflow — safe to re-run ────────────────
+-- Production role: sees the production queue, job sheets and filament only.
+do $$ begin
+  alter table public.shop_admins drop constraint if exists shop_admins_role_check;
+  alter table public.shop_admins add constraint shop_admins_role_check check (role in ('owner', 'manager', 'staff', 'production'));
+end $$;
+
+-- Printers on the farm (assigned per order item on the production board).
+create table if not exists public.shop_printers (
+  id          uuid primary key default gen_random_uuid(),
+  name        text not null check (char_length(name) between 1 and 60),
+  model       text check (model is null or char_length(model) <= 80),
+  is_active   boolean not null default true,
+  sort_order  integer not null default 100,
+  created_at  timestamptz not null default now()
+);
+create unique index if not exists shop_printers_name_key on public.shop_printers (lower(name));
+
+-- Filament spools and every change to their weight.
+create table if not exists public.shop_filament_spools (
+  id                 uuid primary key default gen_random_uuid(),
+  material           text not null check (char_length(material) between 1 and 40),
+  colour             text not null check (char_length(colour) between 1 and 40),
+  brand              text check (brand is null or char_length(brand) <= 60),
+  weight_total_g     numeric(10, 1) not null default 1000 check (weight_total_g > 0),
+  weight_left_g      numeric(10, 1) not null check (weight_left_g >= 0),
+  cost               numeric(12, 2) check (cost is null or cost >= 0),
+  low_threshold_g    numeric(10, 1) not null default 150 check (low_threshold_g >= 0),
+  low_alert_sent_at  timestamptz,
+  is_active          boolean not null default true,
+  notes              text check (notes is null or char_length(notes) <= 300),
+  created_at         timestamptz not null default now(),
+  updated_at         timestamptz not null default now()
+);
+create index if not exists shop_filament_spools_mc_idx on public.shop_filament_spools (lower(material), lower(colour));
+create table if not exists public.shop_filament_movements (
+  id              uuid primary key default gen_random_uuid(),
+  spool_id        uuid not null references public.shop_filament_spools (id) on delete cascade,
+  order_id        uuid references public.shop_orders (id) on delete set null,
+  order_item_id   uuid,
+  delta_g         numeric(10, 1) not null,
+  weight_after_g  numeric(10, 1) not null,
+  reason          text not null,
+  actor           text not null default 'system',
+  created_at      timestamptz not null default now()
+);
+create index if not exists shop_filament_movements_spool_idx on public.shop_filament_movements (spool_id, created_at desc);
+do $$ begin
+  if not exists (select 1 from pg_trigger where tgname = 'shop_filament_spools_updated') then
+    create trigger shop_filament_spools_updated before update on public.shop_filament_spools for each row execute function public.shop_touch_updated_at();
+  end if;
+end $$;
+
+-- What each variant is printed in, and how many grams one unit takes.
+alter table public.shop_variants add column if not exists filament_material text;
+alter table public.shop_variants add column if not exists filament_colour text;
+alter table public.shop_variants add column if not exists filament_grams numeric(10, 1);
+do $$ begin
+  alter table public.shop_variants add constraint shop_variants_filament_chk check (
+    (filament_material is null or char_length(filament_material) <= 40) and (filament_colour is null or char_length(filament_colour) <= 40)
+    and (filament_grams is null or (filament_grams >= 0 and filament_grams <= 100000)));
+exception when duplicate_object then null; end $$;
+
+-- Production board: stage, priority and due date per order; printer and spool per item.
+alter table public.shop_orders add column if not exists production_stage text;
+alter table public.shop_orders add column if not exists production_priority text not null default 'normal';
+alter table public.shop_orders add column if not exists production_due_on date;
+alter table public.shop_orders add column if not exists production_stage_at timestamptz;
+do $$ begin
+  alter table public.shop_orders add constraint shop_orders_production_chk check (
+    (production_stage is null or production_stage in ('to_print', 'printing', 'finishing', 'qc', 'packed'))
+    and production_priority in ('normal', 'high', 'urgent'));
+exception when duplicate_object then null; end $$;
+alter table public.shop_order_items add column if not exists printer_id uuid references public.shop_printers (id) on delete set null;
+alter table public.shop_order_items add column if not exists spool_id uuid references public.shop_filament_spools (id) on delete set null;
+alter table public.shop_order_items add column if not exists filament_deducted_g numeric(10, 1);
+
+-- Courier labels and pickups (Shiprocket / Delhivery).
+alter table public.shop_shipments add column if not exists label_path text;
+alter table public.shop_shipments add column if not exists pickup_ref text;
+alter table public.shop_shipments add column if not exists pickup_on date;
+-- Claim while a courier booking is in flight, so a double click can't book two parcels.
+alter table public.shop_orders add column if not exists shipment_booking_at timestamptz;
+
+-- Custom wording for customer emails and WhatsApp/SMS messages (built-in text is the fallback).
+create table if not exists public.shop_message_templates (
+  key            text not null check (key ~ '^[a-z][a-z0-9_]{1,60}$'),
+  channel        text not null check (channel in ('email', 'whatsapp', 'sms')),
+  subject        text check (subject is null or char_length(subject) <= 200),
+  body           text not null check (char_length(body) between 1 and 4000),
+  template_name  text check (template_name is null or template_name ~ '^[A-Za-z0-9_.-]{1,100}$'),
+  is_enabled     boolean not null default true,
+  updated_by     text,
+  updated_at     timestamptz not null default now(),
+  primary key (key, channel)
+);
+
+-- First-party analytics events: no personal data (random per-tab session id, product id, a
+-- cleaned search phrase). Only recorded after the visitor accepts analytics cookies.
+create table if not exists public.shop_events (
+  id          bigint generated always as identity primary key,
+  name        text not null check (name in ('product_view', 'add_to_cart', 'checkout_start', 'order', 'search')),
+  session_id  text not null check (session_id ~ '^[A-Za-z0-9_-]{8,40}$'),
+  product_id  uuid,
+  query       text check (query is null or char_length(query) <= 80),
+  results     integer check (results is null or results >= 0),
+  created_at  timestamptz not null default now()
+);
+create index if not exists shop_events_time_idx on public.shop_events (created_at);
+create index if not exists shop_events_name_time_idx on public.shop_events (name, created_at);
+
+do $$
+declare t text;
+begin
+  foreach t in array array['shop_printers', 'shop_filament_spools', 'shop_filament_movements', 'shop_message_templates', 'shop_events'] loop
+    execute format('alter table public.%I enable row level security', t);
+  end loop;
+end $$;
+
+-- Takes the filament for an order's items off their spools when printing starts. Once per item
+-- (filament_deducted_g is set), under a lock on each spool; a spool never goes below zero.
+-- Returns {"grams": total, "low": [spools that just crossed their low-stock threshold]}.
+create or replace function public.shop_filament_deduct(p_order_id uuid, p_actor text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  it record;
+  sp shop_filament_spools;
+  grams numeric;
+  total numeric := 0;
+  low jsonb := '[]'::jsonb;
+begin
+  perform 1 from shop_orders where id = p_order_id for update;
+  if not found then return jsonb_build_object('grams', 0, 'low', low); end if;
+  for it in
+    select i.id, i.spool_id, i.quantity, coalesce(v.filament_grams, 0) as per_unit
+      from shop_order_items i left join shop_variants v on v.id = i.variant_id
+     where i.order_id = p_order_id and i.spool_id is not null and i.filament_deducted_g is null
+  loop
+    grams := round(it.per_unit * it.quantity, 1);
+    if grams <= 0 then continue; end if;
+    select * into sp from shop_filament_spools where id = it.spool_id for update;
+    if not found then continue; end if;
+    update shop_filament_spools set weight_left_g = greatest(0, weight_left_g - grams) where id = sp.id
+      returning * into sp;
+    insert into shop_filament_movements (spool_id, order_id, order_item_id, delta_g, weight_after_g, reason, actor)
+    values (sp.id, p_order_id, it.id, -grams, sp.weight_left_g, 'Printing started', coalesce(p_actor, 'system'));
+    update shop_order_items set filament_deducted_g = grams where id = it.id;
+    total := total + grams;
+    if sp.weight_left_g <= sp.low_threshold_g and sp.low_alert_sent_at is null then
+      update shop_filament_spools set low_alert_sent_at = now() where id = sp.id;
+      low := low || jsonb_build_object('id', sp.id, 'material', sp.material, 'colour', sp.colour, 'left', sp.weight_left_g);
+    end if;
+  end loop;
+  return jsonb_build_object('grams', total, 'low', low);
+end $$;
+
+-- Manual spool correction (+ new reel, − waste). Never below zero; clears the low alert once refilled.
+create or replace function public.shop_filament_adjust(p_spool uuid, p_delta numeric, p_reason text, p_actor text)
+returns numeric
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  sp shop_filament_spools;
+begin
+  if coalesce(p_delta, 0) = 0 then raise exception 'SHOP_FILAMENT_INVALID'; end if;
+  select * into sp from shop_filament_spools where id = p_spool for update;
+  if not found then raise exception 'SHOP_FILAMENT_INVALID'; end if;
+  if sp.weight_left_g + p_delta < 0 then raise exception 'SHOP_FILAMENT_NEGATIVE:%', sp.weight_left_g; end if;
+  update shop_filament_spools
+     set weight_left_g = weight_left_g + p_delta,
+         low_alert_sent_at = case when weight_left_g + p_delta > low_threshold_g then null else low_alert_sent_at end
+   where id = p_spool returning * into sp;
+  insert into shop_filament_movements (spool_id, delta_g, weight_after_g, reason, actor)
+  values (p_spool, p_delta, sp.weight_left_g, left(coalesce(nullif(trim(p_reason), ''), 'Adjusted'), 200), coalesce(p_actor, 'system'));
+  return sp.weight_left_g;
+end $$;
+
+-- Analytics for the admin page, for orders and events in [p_from, p_to).
+create or replace function public.shop_analytics(p_from timestamptz, p_to timestamptz)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  with ev as (
+    select * from shop_events where created_at >= p_from and created_at < p_to
+  ),
+  placed as (
+    select o.* from shop_orders o
+     where o.created_at >= p_from and o.created_at < p_to
+       and o.status <> 'pending_payment'
+       and not (o.status = 'cancelled' and o.payment_method <> 'cod' and o.paid_at is null)
+  ),
+  shipped_cod as (
+    select o.id, left(o.shipping_address->>'pincode', 3) as prefix, coalesce(o.shipping_address->>'state', '—') as state,
+           (o.status in ('cancelled', 'refunded') or exists (select 1 from shop_shipments s where s.order_id = o.id and s.status = 'returned')) as refused
+      from shop_orders o
+     where o.created_at >= p_from and o.created_at < p_to and o.payment_method in ('cod', 'cod_advance')
+       and exists (select 1 from shop_order_events e where e.order_id = o.id and e.status = 'shipped')
+  ),
+  sold as (
+    select i.quantity, v.options from shop_order_items i join placed o on o.id = i.order_id left join shop_variants v on v.id = i.variant_id
+  ),
+  p2d as (
+    select extract(epoch from (s.at - p.at)) / 3600.0 as hours
+      from (select order_id, min(created_at) as at from shop_order_events where status = 'printing' group by order_id) p
+      join (select order_id, min(created_at) as at from shop_order_events where status = 'shipped' group by order_id) s on s.order_id = p.order_id
+     where s.at >= p_from and s.at < p_to and s.at > p.at
+  )
+  select jsonb_build_object(
+    'funnel', jsonb_build_object(
+      'product_view', (select count(distinct session_id) from ev where name = 'product_view'),
+      'add_to_cart', (select count(distinct session_id) from ev where name = 'add_to_cart'),
+      'checkout_start', (select count(distinct session_id) from ev where name = 'checkout_start'),
+      'order', (select count(distinct session_id) from ev where name = 'order')),
+    'orders', (select count(*) from placed),
+    'payment_mix', coalesce((select jsonb_agg(jsonb_build_object('method', payment_method, 'orders', n) order by n desc)
+                               from (select payment_method, count(*) n from placed group by 1) x), '[]'::jsonb),
+    'top_searches', coalesce((select jsonb_agg(jsonb_build_object('query', query, 'count', n, 'results', r) order by n desc)
+                                from (select query, count(*) n, round(avg(results)) r from ev where name = 'search' and query is not null
+                                       group by query order by n desc limit 15) x), '[]'::jsonb),
+    'no_results', coalesce((select jsonb_agg(jsonb_build_object('query', query, 'count', n) order by n desc)
+                              from (select query, count(*) n from ev where name = 'search' and results = 0 and query is not null
+                                     group by query order by n desc limit 15) x), '[]'::jsonb),
+    'cod_by_prefix', coalesce((select jsonb_agg(jsonb_build_object('key', prefix, 'shipped', n, 'refused', r) order by n desc)
+                                 from (select prefix, count(*) n, count(*) filter (where refused) r from shipped_cod group by prefix order by count(*) desc limit 20) x), '[]'::jsonb),
+    'cod_by_state', coalesce((select jsonb_agg(jsonb_build_object('key', state, 'shipped', n, 'refused', r) order by n desc)
+                                from (select state, count(*) n, count(*) filter (where refused) r from shipped_cod group by state order by count(*) desc limit 20) x), '[]'::jsonb),
+    'colours', coalesce((select jsonb_agg(jsonb_build_object('value', c, 'units', n) order by n desc)
+                           from (select coalesce(options->>'Color', options->>'Colour', options->>'color', options->>'colour') c, sum(quantity) n
+                                   from sold group by 1 having coalesce(options->>'Color', options->>'Colour', options->>'color', options->>'colour') is not null
+                                   order by 2 desc limit 10) x), '[]'::jsonb),
+    'sizes', coalesce((select jsonb_agg(jsonb_build_object('value', z, 'units', n) order by n desc)
+                         from (select coalesce(options->>'Size', options->>'size') z, sum(quantity) n
+                                 from sold group by 1 having coalesce(options->>'Size', options->>'size') is not null
+                                 order by 2 desc limit 10) x), '[]'::jsonb),
+    'print_to_dispatch', jsonb_build_object('orders', (select count(*) from p2d), 'avg_hours', (select round(avg(hours)::numeric, 1) from p2d))
+  );
+$$;
+
+-- Events are kept for a limited time (cron).
+create or replace function public.shop_events_prune(p_days integer)
+returns integer
+language sql
+security definer
+set search_path = public
+as $$
+  with d as (delete from shop_events where created_at < now() - make_interval(days => greatest(p_days, 30)) returning 1)
+  select count(*)::integer from d;
+$$;
+
 -- ── Lock down shop functions (keep this block LAST) ─────────────────────────
 -- Every shop_* function is server-only: the Next.js server calls them with the
 -- service-role key. Revoke EXECUTE from PUBLIC, anon and authenticated for every

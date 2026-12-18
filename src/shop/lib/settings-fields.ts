@@ -73,6 +73,20 @@ export const SETTINGS_SECTIONS: { section: SettingsSection; title: string; field
     ],
   },
   {
+    section: "production", title: "Production & shipping labels",
+    fields: [
+      { key: "deductFilament", label: "Take filament off the assigned spool when an order starts printing", type: "bool", hint: "Uses each variant's grams per unit (Filament → Material usage). Once per item." },
+      { key: "lowFilamentAlerts", label: "Email the admins when a spool runs low", type: "bool" },
+      { key: "parcelWeightG", label: "Parcel weight for courier bookings (grams, when variants have no weight)", type: "number" },
+      { key: "parcelLengthCm", label: "Parcel length (cm)", type: "number" },
+      { key: "parcelBreadthCm", label: "Parcel breadth (cm)", type: "number" },
+      { key: "parcelHeightCm", label: "Parcel height (cm)", type: "number" },
+      { key: "schedulePickup", label: "Book the courier pickup for the next working day when a label is created", type: "bool" },
+      { key: "analyticsEnabled", label: "First-party analytics (funnel and searches; only after the visitor accepts analytics cookies)", type: "bool", hint: "Shows the cookie banner on the shop. No personal data is stored." },
+      { key: "analyticsRetentionDays", label: "Keep analytics events for (days)", type: "number" },
+    ],
+  },
+  {
     section: "marketing", title: "Loyalty & marketing",
     fields: [
       { key: "loyaltyEnabled", label: "Loyalty points (signed-in customers earn on delivered orders and redeem at checkout)", type: "bool", hint: "Changes checkout totals. Points are reversed on refunds." },

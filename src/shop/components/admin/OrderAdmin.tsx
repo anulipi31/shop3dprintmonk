@@ -5,20 +5,21 @@ import { FileText, Truck } from "lucide-react";
 import { shopHref } from "@/shop/config";
 import { formatINR } from "@/shop/lib/money";
 import { ORDER_STATUS_LABEL, ORDER_TRANSITIONS, type OrderStatus } from "@/shop/lib/order-status";
-import { cancelOrderAction, clearReviewFlagAction, generateInvoiceAction, orderNoteAction, orderStatusAction, refundAction, shipmentAction, shiprocketShipmentAction, syncTrackingAction } from "@/shop/server/admin/actions";
+import { cancelOrderAction, clearReviewFlagAction, generateInvoiceAction, orderNoteAction, orderStatusAction, refundAction, shipmentAction, createShipmentAction, retryLabelAction, syncTrackingAction } from "@/shop/server/admin/actions";
 import { Btn, F, inputCls, ResultNote, Toggle, useAdminAction } from "./kit";
 
-type Shipment = { id: string; carrier: string | null; tracking_number: string | null; tracking_url: string | null; status: string };
+type Shipment = { id: string; carrier: string | null; tracking_number: string | null; tracking_url: string | null; status: string; provider?: string; label_path?: string | null; pickup_on?: string | null };
 
 export function OrderAdminPanel(props: {
   orderId: string; status: OrderStatus; paymentStatus: string; paymentMethod: string; grandTotal: number; received: number; refunded: number; invoiceNumber: string | null;
-  needsReview: boolean; shipments: Shipment[]; canRefund: boolean; shiprocket: boolean; delhivery: boolean;
+  needsReview: boolean; shipments: Shipment[]; canRefund: boolean; couriers: ("shiprocket" | "delhivery")[]; delhivery: boolean;
 }) {
   const a = useAdminAction();
   const next = ORDER_TRANSITIONS[props.status].filter((s) => s !== "cancelled" && s !== "refunded");
   const [note, setNote] = useState("");
   const [visible, setVisible] = useState(false);
   const last = props.shipments.at(-1);
+  const booked = props.shipments.filter((x) => (x.provider === "shiprocket" || x.provider === "delhivery") && x.tracking_number && x.status !== "cancelled").at(-1);
   const shipForm = () => ({ id: last?.id ?? null, carrier: last?.carrier ?? (props.delhivery ? "Delhivery" : ""), trackingNumber: last?.tracking_number ?? "", trackingUrl: last?.tracking_url ?? "", status: last?.status ?? "packed", markOrderShipped: !["shipped", "delivered"].includes(props.status) });
   const [ship, setShip] = useState(shipForm);
   // When the saved shipment or order status changes (after a save + refresh), reload the form from
@@ -72,7 +73,11 @@ export function OrderAdminPanel(props: {
           <div className="mt-4 flex flex-wrap gap-2">
             <Btn pending={a.pending} onClick={() => a.run(() => shipmentAction(props.orderId, ship))}>{ship.id ? "Update shipment" : "Save shipment"}</Btn>
             {props.delhivery && props.shipments.some((x) => /delhivery/i.test(x.carrier ?? "") && x.tracking_number) && <Btn variant="outline" pending={a.pending} onClick={() => a.run(() => syncTrackingAction(props.orderId))}>Sync Delhivery tracking</Btn>}
-            {props.shiprocket && <Btn variant="outline" pending={a.pending} onClick={() => a.run(() => shiprocketShipmentAction(props.orderId), { confirm: "Create this shipment in Shiprocket and request an AWB?" })}>Create via Shiprocket</Btn>}
+            {!booked && ["payment_confirmed", "processing", "printing", "ready_for_shipment"].includes(props.status) && props.couriers.map((c) => (
+              <Btn key={c} variant="accent" pending={a.pending} onClick={() => a.run(() => createShipmentAction(props.orderId, c), { confirm: `Book this parcel with ${c === "delhivery" ? "Delhivery" : "Shiprocket"}, save the label and book the pickup?` })}>Create shipment · {c === "delhivery" ? "Delhivery" : "Shiprocket"}</Btn>
+            ))}
+            {booked?.label_path && <a href={shopHref(`/admin/api/orders/${props.orderId}/label`)} target="_blank" rel="noopener" className="inline-flex h-10 items-center rounded-full border border-line px-4 text-sm font-semibold hover:bg-paper">Courier label (PDF)</a>}
+            {booked && !booked.label_path && <Btn variant="outline" pending={a.pending} onClick={() => a.run(() => retryLabelAction(props.orderId))}>Get label</Btn>}
             {ship.id && <Btn variant="outline" onClick={() => setShip({ id: null, carrier: "", trackingNumber: "", trackingUrl: "", status: "packed", markOrderShipped: false })}>Add another parcel</Btn>}
           </div>
         </section>

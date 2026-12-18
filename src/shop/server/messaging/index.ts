@@ -2,6 +2,7 @@ import "server-only";
 import { createHmac } from "node:crypto";
 import { messageParam, msisdn, type MessageKind } from "@/shop/lib/messaging";
 import { safeEqual } from "../auth/crypto";
+import { customMessage } from "../templates";
 
 /**
  * WhatsApp / SMS messages behind one interface. Providers switch on by environment variables:
@@ -76,14 +77,17 @@ const LIMITS: Record<MessageKind, number[]> = {
 export async function sendMessage(phone: string | null | undefined, kind: MessageKind, values: string[], only?: Channel[], opts: { imageUrl?: string } = {}): Promise<SendOutcome> {
   const to = msisdn(phone);
   if (!to) return { ok: false, error: "no valid mobile number" };
-  const params = values.map((v, i) => messageParam(v, LIMITS[kind][i] ?? 60));
+  const builtin = values.map((v, i) => messageParam(v, LIMITS[kind][i] ?? 60));
   const channels = channelsFor(kind).filter((c) => !only || only.includes(c));
   if (!channels.length) return { ok: false, error: "messaging not configured" };
   let last = "";
   for (const ch of channels) {
     try {
-      if (ch === "whatsapp") await sendWhatsApp(to, kind, params, opts.imageUrl);
-      else await sendMsg91(to, kind, params);
+      // Phase 6: custom wording (variable order / approved template name) from Admin → Message templates.
+      const custom = kind === "otp" ? null : await customMessage(kind, ch, values);
+      const params = custom ? custom.params.map((v, i) => messageParam(v, /_link$/.test(custom.names[i]) ? 200 : 60)) : builtin;
+      if (ch === "whatsapp") await sendWhatsApp(to, kind, params, opts.imageUrl, custom?.templateName);
+      else await sendMsg91(to, kind, params, custom?.templateName);
       return { ok: true, channel: ch };
     } catch (e) {
       last = e instanceof Error ? e.message : String(e);
@@ -100,7 +104,7 @@ async function post(url: string, headers: Record<string, string>, body: unknown)
   return text;
 }
 
-async function sendWhatsApp(to: string, kind: MessageKind, params: string[], imageUrl?: string) {
+async function sendWhatsApp(to: string, kind: MessageKind, params: string[], imageUrl?: string, templateName?: string | null) {
   const w = messagingEnv.whatsapp;
   const components: unknown[] = [{ type: "body", parameters: params.map((text) => ({ type: "text", text })) }];
   // Templates with an image header (order_photo) get the picture as a short-lived HTTPS link.
@@ -111,14 +115,14 @@ async function sendWhatsApp(to: string, kind: MessageKind, params: string[], ima
     messaging_product: "whatsapp",
     to,
     type: "template",
-    template: { name: w.template(kind), language: { code: w.language }, components },
+    template: { name: templateName || w.template(kind), language: { code: w.language }, components },
   });
 }
 
-async function sendMsg91(to: string, kind: MessageKind, params: string[]) {
+async function sendMsg91(to: string, kind: MessageKind, params: string[], templateId?: string | null) {
   const m = messagingEnv.msg91;
   const vars = Object.fromEntries(params.map((v, i) => [`var${i + 1}`, v]));
-  const text = await post(`${m.apiBase}/flow`, { authkey: m.authKey }, { template_id: m.template(kind), short_url: "0", recipients: [{ mobiles: to, ...vars }] });
+  const text = await post(`${m.apiBase}/flow`, { authkey: m.authKey }, { template_id: templateId || m.template(kind), short_url: "0", recipients: [{ mobiles: to, ...vars }] });
   // MSG91 answers 200 with {"type":"error"} for some failures.
   if (/"type"\s*:\s*"error"/.test(text)) throw new Error(text.slice(0, 200));
 }

@@ -21,21 +21,28 @@ import { ADMIN_COOKIE } from "@/shop/cookies";
 const SESSION_HOURS = 12;
 const IDLE_MINUTES = 120;
 
-export const ROLES = ["owner", "manager", "staff"] as const;
+export const ROLES = ["owner", "manager", "staff", "production"] as const;
 export type AdminRole = (typeof ROLES)[number];
 
 export const PERMISSIONS = [
   "dashboard", "products", "orders", "refunds", "customers", "inventory", "discounts", "content", "reviews", "settings", "team",
   /** Quote pay links: set a price and send a payable link (Phase 2). */
   "quotes",
+  /** Phase 6: production queue + job sheets; filament inventory and printers; analytics; message wording. */
+  "production", "filament", "analytics", "templates",
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
 const ROLE_PERMISSIONS: Record<AdminRole, readonly Permission[]> = {
   owner: PERMISSIONS,
-  manager: ["dashboard", "products", "orders", "refunds", "customers", "inventory", "discounts", "content", "reviews", "quotes"],
-  staff: ["dashboard", "products", "orders", "inventory", "reviews"],
+  manager: ["dashboard", "products", "orders", "refunds", "customers", "inventory", "discounts", "content", "reviews", "quotes", "production", "filament", "analytics", "templates"],
+  staff: ["dashboard", "products", "orders", "inventory", "reviews", "production", "filament"],
+  /** Print-farm staff: no prices, no customer contact details (name and city only). */
+  production: ["production", "filament"],
 };
+
+/** Where a role lands after signing in, or when it opens a page it can't see. */
+export const adminHome = (role: AdminRole) => (can(role, "dashboard") ? "/admin" : "/admin/production");
 
 export const can = (role: AdminRole, perm: Permission) => ROLE_PERMISSIONS[role]?.includes(perm) ?? false;
 
@@ -63,10 +70,10 @@ export const getAdmin = cache(async (): Promise<Admin | null> => {
 });
 
 /** For admin pages: redirects to the login (or dashboard if the role lacks the permission). */
-export async function requireAdminPage(perm: Permission = "dashboard"): Promise<Admin> {
+export async function requireAdminPage(perm: Permission | null = "dashboard"): Promise<Admin> {
   const admin = await getAdmin();
   if (!admin) redirect(shopHref("/admin/login"));
-  if (!can(admin.role, perm)) redirect(shopHref("/admin?denied=1"));
+  if (perm && !can(admin.role, perm)) redirect(shopHref(`${adminHome(admin.role)}?denied=1`));
   return admin;
 }
 

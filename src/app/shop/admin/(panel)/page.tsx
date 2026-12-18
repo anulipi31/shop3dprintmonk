@@ -6,7 +6,8 @@ import { Badge, Notice, type Tone } from "@/shop/components/ui";
 import { shopHref } from "@/shop/config";
 import { formatINR } from "@/shop/lib/money";
 import { ORDER_STATUS_LABEL, statusTone, type OrderStatus } from "@/shop/lib/order-status";
-import { requireAdminPage } from "@/shop/server/auth/admin";
+import { redirect } from "next/navigation";
+import { adminHome, can, requireAdminPage } from "@/shop/server/auth/admin";
 import { db, must } from "@/shop/server/db";
 import { shopIntegrations } from "@/shop/server/env";
 
@@ -25,7 +26,9 @@ const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000);
 const RANGES = { "7": "Last 7 days", "30": "Last 30 days", "90": "Last 90 days", "365": "Last 12 months" } as const;
 
 export default async function Dashboard({ searchParams }: { searchParams: Promise<{ range?: string; from?: string; to?: string; denied?: string }> }) {
-  await requireAdminPage("dashboard");
+  // Roles without the dashboard (production) land on their own home page instead.
+  const admin = await requireAdminPage(null);
+  if (!can(admin.role, "dashboard")) redirect(shopHref(adminHome(admin.role)));
   const sp = await searchParams;
   const custom = sp.from && /^\d{4}-\d{2}-\d{2}$/.test(sp.from) && sp.to && /^\d{4}-\d{2}-\d{2}$/.test(sp.to);
   const days = sp.range && sp.range in RANGES ? Number(sp.range) : 30;
