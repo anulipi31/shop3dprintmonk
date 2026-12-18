@@ -36,6 +36,9 @@ export async function resolveCoupon(code: string, who: { email?: string | null; 
   if (c.starts_at && Date.parse(c.starts_at) > now) return { ok: false, error: "This code isn't active yet." };
   if (c.ends_at && Date.parse(c.ends_at) <= now) return { ok: false, error: "This code has expired." };
   if (c.usage_limit != null && c.used_count >= c.usage_limit) return { ok: false, error: "This code has reached its usage limit." };
+  // A festival campaign's coupon (Phase 5) works only while the campaign is live.
+  const campaignBlock = await import("./campaigns").then((m) => m.campaignCouponBlock(c.id));
+  if (campaignBlock) return { ok: false, error: campaignBlock };
 
   // Only well-formed addresses are used inside the PostgREST filter below (no commas, parentheses or quotes).
   const rawEmail = who.email?.trim().toLowerCase();

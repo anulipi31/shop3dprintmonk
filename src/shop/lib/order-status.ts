@@ -3,6 +3,7 @@ export const ORDER_STATUSES = [
   "pending_payment",
   "payment_confirmed",
   "processing",
+  "printing",
   "ready_for_shipment",
   "shipped",
   "delivered",
@@ -18,6 +19,7 @@ export const ORDER_STATUS_LABEL: Record<OrderStatus, string> = {
   pending_payment: "Pending payment",
   payment_confirmed: "Payment confirmed",
   processing: "Processing",
+  printing: "Printing",
   ready_for_shipment: "Ready for shipment",
   shipped: "Shipped",
   delivered: "Delivered",
@@ -37,9 +39,10 @@ export const PAYMENT_STATUS_LABEL: Record<PaymentStatus, string> = {
 /** Which manual status changes the admin may make from each status. */
 export const ORDER_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   pending_payment: ["payment_confirmed", "processing", "cancelled"],
-  payment_confirmed: ["processing", "ready_for_shipment", "cancelled"],
-  processing: ["ready_for_shipment", "shipped", "cancelled"],
-  ready_for_shipment: ["processing", "shipped", "cancelled"],
+  payment_confirmed: ["processing", "printing", "ready_for_shipment", "cancelled"],
+  processing: ["printing", "ready_for_shipment", "shipped", "cancelled"],
+  printing: ["processing", "ready_for_shipment", "shipped", "cancelled"],
+  ready_for_shipment: ["processing", "printing", "shipped", "cancelled"],
   shipped: ["delivered"],
   delivered: ["refunded"],
   cancelled: [],
@@ -47,7 +50,10 @@ export const ORDER_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
 };
 
 /** Steps shown on the customer's tracking timeline. */
-export const TRACKING_STEPS: OrderStatus[] = ["payment_confirmed", "processing", "ready_for_shipment", "shipped", "delivered"];
+export const TRACKING_STEPS: OrderStatus[] = ["payment_confirmed", "processing", "printing", "ready_for_shipment", "shipped", "delivered"];
+
+/** Being made or about to leave: not shipped yet, not closed. */
+export const IN_PRODUCTION: OrderStatus[] = ["payment_confirmed", "processing", "printing", "ready_for_shipment"];
 
 export const statusTone = (s: string) =>
   s === "delivered" || s === "paid" || s === "payment_confirmed"

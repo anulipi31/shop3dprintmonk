@@ -1,8 +1,10 @@
+import { TALLY_HEADER, tallyRows, type TallyOrder } from "@/shop/lib/bulk-orders";
 import { toCsv } from "@/shop/lib/csv";
 import { assertAdmin, audit } from "@/shop/server/auth/admin";
 import { exportProductsCsv } from "@/shop/server/admin/products";
 import { db } from "@/shop/server/db";
 import { errorResponse } from "@/shop/server/http";
+import { getSettings } from "@/shop/server/settings";
 
 export const dynamic = "force-dynamic";
 
@@ -33,6 +35,23 @@ export async function GET(req: Request) {
         }),
       ]);
       await audit(a.id, "export.orders");
+    } else if (kind === "tally") {
+      // Accounting export: invoiced orders, one row per item + fees, GST split, HSN, place of supply.
+      const a = await assertAdmin("orders");
+      let q = db()
+        .from("shop_orders")
+        .select("order_number, invoice_number, invoice_date, created_at, status, customer_name, gstin, business_name, shipping_address, billing_address, prices_include_tax, shipping_total, cod_fee, gift_wrap_fee, grand_total, tax_breakdown, items:shop_order_items (product_name, variant_title, sku, hsn_code, quantity, unit_price, line_subtotal, discount, tax_rate, tax_amount, line_total)")
+        .not("invoice_number", "is", null)
+        .order("invoice_date", { ascending: true })
+        .limit(20000);
+      const from = url.searchParams.get("from");
+      const to = url.searchParams.get("to");
+      if (from && /^\d{4}-\d{2}-\d{2}$/.test(from)) q = q.gte("invoice_date", `${from}T00:00:00+05:30`);
+      if (to && /^\d{4}-\d{2}-\d{2}$/.test(to)) q = q.lte("invoice_date", `${to}T23:59:59+05:30`);
+      const { data } = await q;
+      const settings = await getSettings();
+      csv = toCsv([[...TALLY_HEADER], ...tallyRows((data ?? []) as unknown as TallyOrder[], settings.tax.shippingGstRate)]);
+      await audit(a.id, "export.tally", undefined, undefined, { from, to });
     } else if (kind === "customers" || kind === "newsletter") {
       const a = await assertAdmin("customers");
       if (kind === "customers") {

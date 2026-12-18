@@ -21,7 +21,7 @@ const toLocalInput = (iso: string) => {
   return new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 };
 
-export function ProductEditor({ initial, categories, collections, gift }: { initial: EditorProduct; categories: { id: string; name: string; depth: number }[]; collections: { id: string; name: string }[]; gift: { recipients: string[]; occasions: string[]; enabled: boolean } }) {
+export function ProductEditor({ initial, categories, collections, gift, bulk }: { initial: EditorProduct; categories: { id: string; name: string; depth: number }[]; collections: { id: string; name: string }[]; gift: { recipients: string[]; occasions: string[]; enabled: boolean }; bulk: { enabled: boolean; quoteMinQty: number } }) {
   const router = useRouter();
   const [p, setP] = useState<EditorProduct>(() => ({ ...initial, publishAt: toLocalInput(initial.publishAt) }));
   const [uploading, setUploading] = useState<string | null>(null);
@@ -30,6 +30,7 @@ export function ProductEditor({ initial, categories, collections, gift }: { init
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [showSizes, setShowSizes] = useState(() => initial.variants.some((v) => v.lengthMm || v.widthMm || v.heightMm || v.sizeReferenceUrl));
+  const [showBulk, setShowBulk] = useState(() => initial.variants.some((v) => v.bulkTiers));
   const a = useAdminAction();
   const set = <K extends keyof EditorProduct>(k: K, v: EditorProduct[K]) => setP((x) => ({ ...x, [k]: v }));
   const fe = a.fields;
@@ -170,13 +171,14 @@ export function ProductEditor({ initial, categories, collections, gift }: { init
               </div>
             )}
           </div>
-          <div className="mb-2 flex justify-end">
+          <div className="mb-2 flex flex-wrap justify-end gap-4">
+            <Toggle label="Bulk tiers per variant" checked={showBulk} onChange={setShowBulk} />
             <Toggle label="Sizes & size photos per variant" checked={showSizes} onChange={setShowSizes} />
           </div>
           <div className="overflow-x-auto">
-            <table className={`w-full text-sm ${showSizes ? "min-w-[1180px]" : "min-w-[880px]"}`}>
+            <table className={`w-full text-sm ${showSizes ? "min-w-[1180px]" : "min-w-[880px]"} ${showBulk ? "lg:min-w-[1020px]" : ""}`}>
               <thead className="text-left text-xs uppercase text-muted">
-                <tr>{p.optionNames.map((n) => <th key={n} className="p-1.5">{n}</th>)}<th className="p-1.5">SKU</th><th className="p-1.5">Price ₹</th><th className="p-1.5">Sale ₹</th><th className="p-1.5">Stock</th><th className="p-1.5">Low at</th><th className="p-1.5">Weight g</th>{showSizes && <><th className="p-1.5">L × W × H mm</th><th className="p-1.5">Size photo</th></>}<th className="p-1.5">Track</th><th className="p-1.5">Active</th><th /></tr>
+                <tr>{p.optionNames.map((n) => <th key={n} className="p-1.5">{n}</th>)}<th className="p-1.5">SKU</th><th className="p-1.5">Price ₹</th><th className="p-1.5">Sale ₹</th><th className="p-1.5">Stock</th><th className="p-1.5">Low at</th><th className="p-1.5">Weight g</th>{showBulk && <th className="p-1.5">Bulk tiers</th>}{showSizes && <><th className="p-1.5">L × W × H mm</th><th className="p-1.5">Size photo</th></>}<th className="p-1.5">Track</th><th className="p-1.5">Active</th><th /></tr>
               </thead>
               <tbody>
                 {p.variants.map((v, i) => (
@@ -188,6 +190,7 @@ export function ProductEditor({ initial, categories, collections, gift }: { init
                     <td className="p-1.5"><input className="input w-20 py-1.5 text-sm" inputMode="numeric" value={v.stock} onChange={(e) => setVariant(i, { stock: e.target.value })} aria-label="Stock" /></td>
                     <td className="p-1.5"><input className="input w-16 py-1.5 text-sm" inputMode="numeric" value={v.lowStockThreshold} onChange={(e) => setVariant(i, { lowStockThreshold: e.target.value })} aria-label="Low-stock threshold" /></td>
                     <td className="p-1.5"><input className="input w-20 py-1.5 text-sm" inputMode="decimal" value={v.weightG} onChange={(e) => setVariant(i, { weightG: e.target.value })} aria-label="Weight" /></td>
+                    {showBulk && <td className="p-1.5"><input className="input w-32 py-1.5 text-sm" value={v.bulkTiers} placeholder="10:5, 50:12" onChange={(e) => setVariant(i, { bulkTiers: e.target.value })} aria-label="Bulk tiers for this variant" aria-invalid={!!fe[`variants.${i}.bulkTiers`]} />{fe[`variants.${i}.bulkTiers`] && <p className="field-error text-xs">{fe[`variants.${i}.bulkTiers`]}</p>}</td>}
                     {showSizes && (
                       <>
                         <td className="p-1.5">
@@ -281,6 +284,12 @@ export function ProductEditor({ initial, categories, collections, gift }: { init
           <div className="grid grid-cols-2 gap-3">
             <F label="GST rate" error={fe.gstRate}><select className={inputCls} value={p.gstRate} onChange={(e) => set("gstRate", e.target.value)}>{[0, 5, 12, 18, 28].map((r) => <option key={r} value={r}>{r}%</option>)}</select></F>
             <F label="HSN code" error={fe.hsnCode}><input className={inputCls} inputMode="numeric" value={p.hsnCode} onChange={(e) => set("hsnCode", e.target.value)} /></F>
+          </div>
+        </Card>
+        <Card title="Bulk / B2B pricing" subtitle={bulk.enabled ? "Quantity discounts, applied in the cart. Variant tiers override these." : "Set tiers now; switch bulk pricing on in Store settings → Storefront features."}>
+          <div className="space-y-3">
+            <F label="Tiers (quantity:percent off)" error={fe.bulkTiers} hint="e.g. 10:5, 50:12 → 10+ pieces 5% off, 50+ pieces 12% off"><input className={inputCls} value={p.bulkTiers} placeholder="10:5, 50:12" onChange={(e) => set("bulkTiers", e.target.value)} /></F>
+            <F label="“Request bulk quote” from" error={fe.bulkQuoteMinQty} hint={`Pieces. Empty = store default (${bulk.quoteMinQty || "off"}).`}><input className={inputCls} inputMode="numeric" value={p.bulkQuoteMinQty} onChange={(e) => set("bulkQuoteMinQty", e.target.value)} /></F>
           </div>
         </Card>
         <Card title="Gift finder" subtitle={gift.enabled ? "Shown on /gift-finder when it matches the shopper's picks." : "Tag now; switch the gift finder on in Store settings → Storefront features."}>

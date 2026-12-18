@@ -5,7 +5,7 @@ import { Package, Truck } from "lucide-react";
 import { Badge, EmptyState, ProductPlaceholder, type Tone } from "@/shop/components/ui";
 import { shopHref } from "@/shop/config";
 import { formatINR } from "@/shop/lib/money";
-import { ORDER_STATUS_LABEL, paymentStatusLabel, statusTone } from "@/shop/lib/order-status";
+import { IN_PRODUCTION, ORDER_STATUS_LABEL, paymentStatusLabel, statusTone } from "@/shop/lib/order-status";
 import { noIndex } from "@/shop/seo";
 import { getCustomer } from "@/shop/server/auth/customer";
 import { listCustomerOrders } from "@/shop/server/orders";
@@ -62,7 +62,7 @@ type ListedOrder = Awaited<ReturnType<typeof listCustomerOrders>>[number];
 function TrackingLine({ order: o }: { order: ListedOrder }) {
   const s = [...o.shipments].sort((a, b) => a.created_at.localeCompare(b.created_at)).at(-1);
   if (!s?.tracking_number) {
-    if (["payment_confirmed", "processing", "ready_for_shipment"].includes(o.status))
+    if (IN_PRODUCTION.includes(o.status))
       return <p className="mt-1.5 flex items-center gap-1.5 text-xs text-muted"><Truck className="h-3.5 w-3.5" /> Being prepared{o.estimated_delivery_to ? ` · expected by ${formatDeliveryDate(o.estimated_delivery_to)}` : ""}</p>;
     return null;
   }

@@ -1,4 +1,5 @@
 import "server-only";
+import { whatsappUpdatesDefault } from "@/shop/lib/after-sales";
 import { generateReference } from "@/lib/reference";
 import { hashIp } from "@/lib/rate-limit";
 import { shopHref } from "@/shop/config";
@@ -7,7 +8,10 @@ import { advanceSplit, onlineAmountDue, type PaymentMethod } from "@/shop/lib/pa
 import type { CheckoutInput } from "@/shop/lib/validation";
 import { getCustomer, registerCustomer, startCustomerSession } from "./auth/customer";
 import { randomToken, sha256 } from "./auth/crypto";
-import { getCartView, getOwnerKey, type CartView } from "./cart";
+import { getCartView, getOwnerKey, prepaidRule, type CartView, type CheckoutExtras } from "./cart";
+import { cleanGiftMessage, giftMessageTooLong } from "@/shop/lib/marketing";
+import { cookies } from "next/headers";
+import { REFERRAL_COOKIE } from "@/shop/cookies";
 import { db, must, ShopError } from "./db";
 import { onlinePaymentsAvailable, shopEnv, shopIntegrations } from "./env";
 import { sendWelcomeVerification } from "./notifications";
@@ -16,28 +20,53 @@ import * as razorpay from "./payments/razorpay";
 import { getSettings } from "./settings";
 import { checkPincode, deliveryEstimate, findMethod } from "./shipping";
 
-export type CheckoutQuoteInput = { shippingMethod?: string; state?: string; pincode?: string; paymentMethod?: PaymentMethod | null; couponCode?: string | null; email?: string | null };
+export type CheckoutQuoteInput = {
+  shippingMethod?: string; state?: string; pincode?: string; paymentMethod?: PaymentMethod | null; couponCode?: string | null; email?: string | null;
+  /** Phase 5: points, gift wrap and the details the referral checks need. */
+  phone?: string | null; line1?: string | null; redeemPoints?: boolean; giftWrap?: boolean; ip?: string | null;
+};
+
+const extrasFor = (input: CheckoutQuoteInput): CheckoutExtras => ({
+  redeemPoints: !!input.redeemPoints,
+  giftWrap: !!input.giftWrap,
+  phone: input.phone ?? null,
+  address: input.line1 && input.pincode ? { line1: input.line1, pincode: input.pincode } : null,
+  // No usable IP (the host sent none): skip the network signal rather than match everyone.
+  ipHash: input.ip && input.ip !== "unknown" ? hashIp(input.ip) : null,
+});
 
 /** Live price preview for the checkout page — exactly the calculation placeOrder will use. */
 export async function checkoutQuote(input: CheckoutQuoteInput) {
   const settings = await getSettings();
-  const cart = await getCartView({ shippingMethod: input.shippingMethod, state: input.state, paymentMethod: input.paymentMethod ?? null, couponCode: input.couponCode, email: input.email });
+  const checkout = extrasFor(input);
+  const cart = await getCartView({ shippingMethod: input.shippingMethod, state: input.state, paymentMethod: input.paymentMethod ?? null, couponCode: input.couponCode, email: input.email, checkout });
   const service = input.pincode ? await checkPincode(input.pincode, settings) : null;
   const leadDays = Math.max(0, ...cart.lines.map((l) => l.leadTimeDays));
   const methods = settings.shipping.methods
     .filter((m) => m.enabled)
     .map((m) => {
       const eta = deliveryEstimate(m, settings, { leadDays, local: service?.local });
-      const free = m.freeAbove != null && cart.totals.subtotal - cart.totals.discountTotal >= m.freeAbove;
+      const free = m.freeAbove != null && cart.totals.subtotal - cart.totals.discountTotal + cart.totals.prepaidDiscount >= m.freeAbove;
       return { id: m.id, label: m.label, rate: m.rate, free: free || cart.totals.shippingFreeReason === "coupon", etaFrom: eta.from, etaTo: eta.to };
     });
-  const codAllowed = codAvailability(settings, cart, service);
+  // The online-payment discount depends on the method, so price the other choice too when it's on.
+  const prepaidOn = !!prepaidRule(settings) && cart.lines.length > 0;
+  const other = prepaidOn
+    ? await getCartView({ shippingMethod: input.shippingMethod, state: input.state, paymentMethod: input.paymentMethod === "razorpay" ? "cod_advance" : "razorpay", couponCode: input.couponCode, email: input.email, checkout })
+    : null;
+  const offline = input.paymentMethod === "razorpay" && other ? other : cart; // totals without the online discount
+  const online = input.paymentMethod === "razorpay" ? cart : other;
+  const codAllowed = codAvailability(settings, offline, service);
   // Totals as they will be if the customer picks partial COD (the COD fee applies to it too).
   const codFee = cart.lines.length ? settings.payments.codFee : 0;
-  const partialTotal = round2(cart.totals.grandTotal - cart.totals.codFee + codFee);
-  const partial = partialCodAvailability(settings, cart, service);
+  const partialTotal = round2(offline.totals.grandTotal - offline.totals.codFee + codFee);
+  const partial = partialCodAvailability(settings, offline, service);
   const partialCod = { ...partial, percent: settings.payments.partialCodAdvancePercent, total: partialTotal, ...advanceSplit(partialTotal, settings.payments.partialCodAdvancePercent) };
-  return { cart, service, methods, cod: codAllowed, partialCod, razorpayAvailable: onlinePaymentsAvailable(settings) };
+  const p = settings.payments;
+  const prepaid = prepaidOn && online
+    ? { amount: online.totals.prepaidDiscount, label: p.prepaidDiscountType === "percent" ? `${p.prepaidDiscountValue}% off${p.prepaidDiscountMax > 0 ? ` (up to ${formatINR(p.prepaidDiscountMax)})` : ""}` : `${formatINR(p.prepaidDiscountValue)} off` }
+    : null;
+  return { cart, service, methods, cod: codAllowed, partialCod, razorpayAvailable: onlinePaymentsAvailable(settings), prepaid, upiFirst: p.upiFirst && onlinePaymentsAvailable(settings) };
 }
 
 /**
@@ -49,16 +78,19 @@ function partialCodAvailability(settings: Awaited<ReturnType<typeof getSettings>
   if (!settings.payments.partialCodEnabled) return { available: false, enabled: false, reason: null };
   if (!onlinePaymentsAvailable(settings)) return { available: false, enabled: true, reason: "Part payment needs online payment, which is temporarily unavailable." };
   if (service && !service.courierCod) return { available: false, enabled: true, reason: "Cash on delivery isn't available for this PIN code." };
-  if (cart.lines.some((l) => Object.keys(l.customization).length)) return { available: false, enabled: true, reason: "Personalised items must be prepaid." };
+  if (cart.lines.some((l) => l.prepaidOnly)) return { available: false, enabled: true, reason: prepaidReason(cart) };
   return { available: true, enabled: true, reason: null };
 }
+
+const prepaidReason = (cart: CartView) =>
+  cart.lines.some((l) => l.customPrintId) ? "Custom prints and personalised items must be prepaid." : "Personalised items must be prepaid.";
 
 function codAvailability(settings: Awaited<ReturnType<typeof getSettings>>, cart: CartView, service: { cod: boolean } | null) {
   if (!settings.payments.codEnabled) return { available: false, reason: "Cash on delivery is not available right now." };
   if (service && !service.cod) return { available: false, reason: "Cash on delivery isn't available for this PIN code." };
   if (settings.payments.codMaxOrderValue > 0 && cart.totals.grandTotal > settings.payments.codMaxOrderValue)
     return { available: false, reason: `Cash on delivery is available for orders up to ₹${settings.payments.codMaxOrderValue}.` };
-  if (cart.lines.some((l) => Object.keys(l.customization).length)) return { available: false, reason: "Personalised items must be prepaid." };
+  if (cart.lines.some((l) => l.prepaidOnly)) return { available: false, reason: prepaidReason(cart) };
   return { available: true, reason: null };
 }
 
@@ -68,14 +100,21 @@ const STOCK_ERRORS: Record<string, string> = {
   SHOP_COUPON_EXHAUSTED: "This coupon has just reached its usage limit.",
   SHOP_COUPON_CUSTOMER_LIMIT: "You've already used this coupon.",
   SHOP_COUPON_FIRST_ORDER: "This coupon is for first orders only.",
+  SHOP_CUSTOM_CHANGED: "A custom print in your cart changed or was already ordered. Please review your cart.",
+  SHOP_PAY_LINK_INVALID: "This payment link has expired or was already used.",
+  SHOP_POINTS_CHANGED: "Your points balance has changed. Please check your order summary and try again.",
+  SHOP_POINTS_INVALID: "Sign in to use your loyalty points.",
 };
+
+/** The database refused the referral discount (raced or not a first order): drop the link so the next try is priced without it. */
+const REFERRAL_ERRORS = ["SHOP_REFERRAL_INVALID", "SHOP_REFERRAL_SELF", "SHOP_REFERRAL_FIRST_ORDER", "SHOP_REFERRAL_USED"];
 
 export type PlaceOrderResult = {
   orderId: string;
   orderNumber: string;
   accessKey: string;
   redirect: string;
-  payment: null | { provider: "razorpay"; keyId: string; orderId: string; amount: number; currency: "INR"; name: string; description: string; prefill: { name: string; email: string; contact: string } };
+  payment: null | { provider: "razorpay"; keyId: string; orderId: string; amount: number; currency: "INR"; name: string; description: string; prefill: { name: string; email: string; contact: string }; upiFirst?: boolean };
 };
 
 export async function placeOrder(input: CheckoutInput, ip: string): Promise<PlaceOrderResult> {
@@ -92,7 +131,15 @@ export async function placeOrder(input: CheckoutInput, ip: string): Promise<Plac
 
   const billing = input.billingSameAsShipping || !input.billingAddress ? input.shippingAddress : input.billingAddress;
   const method = findMethod(settings, input.shippingMethod);
-  const cart = await getCartView({ ownerKey, shippingMethod: method.id, state: input.shippingAddress.state /* GST place of supply */, paymentMethod: input.paymentMethod, couponCode: input.couponCode ?? null, email: input.contact.email });
+  // Gift options (Phase 5): the message is printed on a card, so its length is checked against the store's limit.
+  const m = settings.marketing;
+  const giftMessage = m.giftOptionsEnabled ? cleanGiftMessage(input.giftMessage, m.giftMessageMaxLength) : null;
+  if (m.giftOptionsEnabled && giftMessageTooLong(input.giftMessage, m.giftMessageMaxLength))
+    throw new ShopError(`Keep the gift message to ${m.giftMessageMaxLength} characters.`, 422, "gift", { giftMessage: `Keep the gift message to ${m.giftMessageMaxLength} characters.` });
+  const cart = await getCartView({
+    ownerKey, shippingMethod: method.id, state: input.shippingAddress.state /* GST place of supply */, paymentMethod: input.paymentMethod, couponCode: input.couponCode ?? null, email: input.contact.email,
+    checkout: extrasFor({ phone: input.contact.phone, line1: input.shippingAddress.line1, pincode: input.shippingAddress.pincode, redeemPoints: input.redeemPoints, giftWrap: input.giftWrap, ip }),
+  });
 
   if (!cart.lines.length) throw new ShopError("Your cart is empty.", 409, "empty_cart");
   if (cart.hasIssues) throw new ShopError("Some items in your cart need attention (stock or availability changed). Please review your cart.", 409, "cart_issues");
@@ -119,8 +166,9 @@ export async function placeOrder(input: CheckoutInput, ip: string): Promise<Plac
   const items = t.lines.map((pl) => {
     const l = byId.get(pl.key)!;
     return {
-      variant_id: l.variantId,
-      product_id: l.productId,
+      variant_id: l.variantId || null,
+      product_id: l.productId || null,
+      custom_print_id: l.customPrintId,
       product_name: l.name,
       variant_title: l.variantTitle || null,
       sku: l.sku,
@@ -169,11 +217,21 @@ export async function placeOrder(input: CheckoutInput, ip: string): Promise<Plac
         tax_total: t.taxTotal,
         grand_total: t.grandTotal,
         advance_amount: input.paymentMethod === "cod_advance" ? advanceSplit(t.grandTotal, settings.payments.partialCodAdvancePercent).advance : 0,
+        prepaid_discount: t.prepaidDiscount,
         prices_include_tax: settings.tax.pricesIncludeTax,
         tax_breakdown: t.taxBreakdown,
         coupon_id: t.coupon?.applied ? (await couponId(t.coupon.code)) : null,
         coupon_code: t.coupon?.applied ? t.coupon.code : null,
         notes: input.notes,
+        gift_message: giftMessage,
+        gift_wrap: t.giftWrapFee > 0 || (m.giftWrapEnabled && !!input.giftWrap),
+        gift_wrap_fee: t.giftWrapFee,
+        hide_prices: m.giftOptionsEnabled && !!input.hidePrices,
+        loyalty_points_redeemed: t.loyaltyPoints,
+        loyalty_discount: t.loyaltyDiscount,
+        referral_code: t.referral?.applied && cart.referral.status === "ok" ? cart.referral.code : null,
+        referral_discount: t.referral?.applied ? t.referralDiscount : 0,
+        referral_friend_key: cart.referral.status === "ok" ? cart.referral.friendKey : null,
         ip_hash: hashIp(ip),
       },
       p_items: items,
@@ -183,6 +241,10 @@ export async function placeOrder(input: CheckoutInput, ip: string): Promise<Plac
       const [code, name, left] = (error.message ?? "").split(":");
       if (code === "SHOP_OUT_OF_STOCK") throw new ShopError(Number(left) > 0 ? `Only ${left} of “${name}” left. Please update your cart.` : `“${name}” just sold out. Please update your cart.`, 409, "stock");
       if (STOCK_ERRORS[code]) throw new ShopError(STOCK_ERRORS[code], 409, code.toLowerCase());
+      if (REFERRAL_ERRORS.includes(code)) {
+        (await cookies()).delete(REFERRAL_COOKIE);
+        throw new ShopError("The referral discount can't be used for this order, so it has been removed. Please check your total and place the order again.", 409, "referral");
+      }
       console.error("[shop] place order failed:", error.code, error.message, error.details);
       throw new ShopError("We couldn't place your order. Please try again.", 500);
     }
@@ -190,6 +252,12 @@ export async function placeOrder(input: CheckoutInput, ip: string): Promise<Plac
   }
   if (!placed) throw new ShopError("We couldn't place your order. Please try again.", 500);
   if (placed.duplicate) return resumePayment(placed.id);
+  // WhatsApp order updates (Phase 4): the checkout tick box, on by default for cash on delivery.
+  // A preference only, so it is saved next to the order rather than inside the stock/price transaction.
+  const wantsWhatsApp = input.whatsappUpdates ?? whatsappUpdatesDefault(input.paymentMethod);
+  if (wantsWhatsApp && settings.afterSales.whatsappOrderUpdates)
+    await db().from("shop_orders").update({ whatsapp_updates: true }).eq("id", placed.id)
+      .then(({ error }) => { if (error) console.error("[shop] save WhatsApp opt-in failed:", error.message); });
   if (t.bundles.length) {
     // Internal note so the team can see where the discount came from.
     await db().from("shop_order_events").insert({
@@ -264,6 +332,7 @@ export async function startRazorpay(orderId: string): Promise<PlaceOrderResult> 
       name: settings.store.name,
       description: o.payment_method === "cod_advance" ? `Advance for order ${o.order_number}` : `Order ${o.order_number}`,
       prefill: { name: o.customer_name, email: o.email, contact: o.phone },
+      upiFirst: settings.payments.upiFirst,
     },
   };
 }

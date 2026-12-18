@@ -7,6 +7,7 @@ import { breadcrumbJsonLd } from "@/shop/seo";
 import { getMaterials, listProducts, SORTS, type CatalogParams, type SortKey } from "@/shop/server/catalog";
 import { CatalogFilters } from "./CatalogFilters";
 import { ProductGrid } from "./ProductCard";
+import { TrackEvent } from "./TrackEvent";
 import { EmptyState } from "./ui";
 
 export type SearchParams = Record<string, string | string[] | undefined>;
@@ -62,6 +63,7 @@ export async function CatalogView({
 
   return (
     <div className="container-x py-8 lg:py-10">
+      {params.q && params.page === 1 && <TrackEvent name="search" q={params.q} results={result.total} />}
       <nav aria-label="Breadcrumb" className="text-sm text-muted">
         <ol className="flex flex-wrap items-center gap-1">
           {crumbs.map((c, i) => (

@@ -1,4 +1,5 @@
 import "server-only";
+import { effectiveTiers } from "@/shop/lib/bulk";
 import { cache } from "react";
 import { unstable_cache } from "next/cache";
 import { parseCustomizationOptions } from "@/shop/lib/customization";
@@ -122,10 +123,10 @@ export const getMaterials = cache(async (): Promise<string[]> => {
 
 type VariantRow = {
   id: string; sku: string; title: string; options: Record<string, string>; price: number; sale_price: number | null; stock: number; track_inventory: boolean; low_stock_threshold: number; is_active: boolean; sort_order: number;
-  length_mm?: number | null; width_mm?: number | null; height_mm?: number | null; size_reference_url?: string | null;
+  length_mm?: number | null; width_mm?: number | null; height_mm?: number | null; size_reference_url?: string | null; bulk_tiers?: unknown;
 };
 
-export function toVariantView(v: VariantRow): VariantView {
+export function toVariantView(v: VariantRow, productTiers: unknown = null): VariantView {
   const available = !v.track_inventory || v.stock > 0;
   return {
     id: v.id,
@@ -140,17 +141,18 @@ export function toVariantView(v: VariantRow): VariantView {
     lowStock: v.track_inventory && v.stock > 0 && v.stock <= v.low_stock_threshold,
     dimensionsMm: v.length_mm != null || v.width_mm != null || v.height_mm != null ? { length: num(v.length_mm), width: num(v.width_mm), height: num(v.height_mm) } : null,
     sizeReferenceUrl: v.size_reference_url && isStorageUrl(v.size_reference_url) ? v.size_reference_url : null,
+    bulkTiers: effectiveTiers(v.bulk_tiers, productTiers).tiers,
   };
 }
 
 const PRODUCT_SELECT = `id, slug, name, short_description, description, status, publish_at, print_technology, material, finish, colors,
   length_mm, width_mm, height_mm, weight_g, hsn_code, gst_rate, specifications, customization, lead_time_days,
   is_featured, is_bestseller, is_new, tags, model_url, seo_title, seo_description, rating_avg, rating_count, updated_at,
-  option_swatches, gift_recipients, gift_occasions,
+  option_swatches, gift_recipients, gift_occasions, bulk_tiers, bulk_quote_min_qty,
   category:shop_categories (id, slug, name, parent:shop_categories (slug, name)),
   images:shop_product_images (id, url, alt, width, height, sort_order),
   media:shop_product_media (id, kind, url, poster_url, title, sort_order),
-  variants:shop_variants (id, sku, title, options, price, sale_price, stock, track_inventory, low_stock_threshold, is_active, sort_order, length_mm, width_mm, height_mm, size_reference_url)`;
+  variants:shop_variants (id, sku, title, options, price, sale_price, stock, track_inventory, low_stock_threshold, is_active, sort_order, length_mm, width_mm, height_mm, size_reference_url, bulk_tiers)`;
 
 /** Published product by slug (null if missing, draft, archived or scheduled for later). */
 export const getProduct = cache(async (slug: string): Promise<ProductDetail | null> => {
@@ -164,7 +166,7 @@ export const getProduct = cache(async (slug: string): Promise<ProductDetail | nu
 });
 
 export function toProductDetail(p: Record<string, unknown>): ProductDetail {
-  const variants = ((p.variants as VariantRow[]) ?? []).filter((v) => v.is_active).sort((a, b) => a.sort_order - b.sort_order).map(toVariantView);
+  const variants = ((p.variants as VariantRow[]) ?? []).filter((v) => v.is_active).sort((a, b) => a.sort_order - b.sort_order).map((v) => toVariantView(v, p.bulk_tiers));
   const axesMap = new Map<string, string[]>();
   for (const v of variants) for (const [k, val] of Object.entries(v.options)) {
     const list = axesMap.get(k) ?? [];
@@ -209,6 +211,7 @@ export function toProductDetail(p: Record<string, unknown>): ProductDetail {
     swatches: parseSwatches(p.option_swatches),
     giftRecipients: (p.gift_recipients as string[]) ?? [],
     giftOccasions: (p.gift_occasions as string[]) ?? [],
+    bulkQuoteMinQty: p.bulk_quote_min_qty == null ? null : Number(p.bulk_quote_min_qty),
     variants,
     axes: [...axesMap.entries()].map(([name, values]) => ({ name, values })),
     updatedAt: p.updated_at as string,
@@ -284,10 +287,12 @@ export const getBanners = cache(async (): Promise<Banner[]> => {
   const now = new Date().toISOString();
   const { data } = await db()
     .from("shop_banners")
-    .select("id, placement, title, subtitle, cta_label, cta_url, image_url, theme, starts_at, ends_at")
+    .select("id, placement, title, subtitle, cta_label, cta_url, image_url, theme, starts_at, ends_at, campaign_id")
     .eq("is_active", true)
     .order("sort_order");
-  return (data ?? []).filter((b) => live(b, now)).map((b) => ({ id: b.id, placement: b.placement, title: b.title, subtitle: b.subtitle, ctaLabel: b.cta_label, ctaUrl: b.cta_url, imageUrl: b.image_url, theme: b.theme }));
+  // Campaign banners (Phase 5) show only while their campaign is live.
+  const campaigns = (data ?? []).some((b) => b.campaign_id) ? await import("./campaigns").then((m) => m.liveCampaignIds()) : new Set<string>();
+  return (data ?? []).filter((b) => live(b, now) && (!b.campaign_id || campaigns.has(b.campaign_id))).map((b) => ({ id: b.id, placement: b.placement, title: b.title, subtitle: b.subtitle, ctaLabel: b.cta_label, ctaUrl: b.cta_url, imageUrl: b.image_url, theme: b.theme }));
 });
 
 export type Collection = { id: string; slug: string; name: string; description: string | null; imageUrl: string | null; isSeasonal: boolean };
@@ -321,13 +326,13 @@ export async function searchSuggestions(q: string) {
   };
 }
 
-export type Review = { id: string; authorName: string; rating: number; title: string | null; body: string | null; verified: boolean; createdAt: string };
+export type Review = { id: string; authorName: string; rating: number; title: string | null; body: string | null; verified: boolean; createdAt: string; photos: string[] };
 
 export async function getReviews(productId: string, limit = 20): Promise<{ reviews: Review[]; distribution: number[] }> {
   if (!shopConfigured()) return { reviews: [], distribution: [0, 0, 0, 0, 0] };
   const { data } = await db()
     .from("shop_reviews")
-    .select("id, author_name, rating, title, body, verified_purchase, created_at")
+    .select("id, author_name, rating, title, body, verified_purchase, created_at, photo_urls")
     .eq("product_id", productId)
     .eq("status", "approved")
     .order("created_at", { ascending: false })
@@ -335,7 +340,7 @@ export async function getReviews(productId: string, limit = 20): Promise<{ revie
   const all = data ?? [];
   const distribution = [5, 4, 3, 2, 1].map((n) => all.filter((r) => r.rating === n).length);
   return {
-    reviews: all.slice(0, limit).map((r) => ({ id: r.id, authorName: r.author_name, rating: r.rating, title: r.title, body: r.body, verified: r.verified_purchase, createdAt: r.created_at })),
+    reviews: all.slice(0, limit).map((r) => ({ id: r.id, authorName: r.author_name, rating: r.rating, title: r.title, body: r.body, verified: r.verified_purchase, createdAt: r.created_at, photos: ((r.photo_urls ?? []) as string[]).filter((u) => u.startsWith("https://") || u.startsWith("http://")) })),
     distribution,
   };
 }

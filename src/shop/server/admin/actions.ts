@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { SHOP_ROUTE } from "@/shop/config";
 import { slugify } from "@/shop/lib/slug";
-import { ORDER_STATUSES } from "@/shop/lib/order-status";
+import { IN_PRODUCTION, ORDER_STATUSES, shipmentStatusWhenOrderShipped } from "@/shop/lib/order-status";
 import { emailSchema } from "@/shop/lib/validation";
 import { isHttpsUrl, optionalHttpsUrl, optionalStorageUrl } from "@/shop/lib/url";
 import { settingsSchemas, type SettingsSection } from "@/shop/lib/settings-schema";
@@ -15,11 +15,7 @@ import { shopIntegrations } from "../env";
 import { sendPasswordReset } from "../notifications";
 import { addEvent, cancelOrder, getOrderById, refundOrder, updateOrderStatus, upsertShipment } from "../orders";
 import { saveSettings, getSettings } from "../settings";
-import { shiprocket } from "../shipping";
 import { syncByAwbs, syncOrderTracking } from "../shipping/tracking";
-import { formatINR } from "@/shop/lib/money";
-import { shipmentStatusWhenOrderShipped } from "@/shop/lib/order-status";
-import { cashDueOnDelivery } from "@/shop/lib/payment";
 import { adminAction, revalidateStore } from "./action";
 import { deleteOrArchiveProduct, importProductsCsv, saveProduct } from "./products";
 import { deleteBundle, saveBundle } from "../bundles";
@@ -207,12 +203,16 @@ export async function shipmentAction(orderId: string, input: unknown) {
       .parse(input);
     const id = uuid.parse(orderId);
     const o = s.markOrderShipped ? await getOrderById(id) : null;
-    const shipOrder = !!o && ["payment_confirmed", "processing", "ready_for_shipment"].includes(o.status);
+    const shipOrder = !!o && IN_PRODUCTION.includes(o.status);
     // Marking the order shipped means the parcel has left: record the shipment as shipped too,
     // unless the admin picked a later courier status (in transit, out for delivery…).
     const shipment = { ...s, status: shipOrder ? shipmentStatusWhenOrderShipped(s.status) : s.status };
     await upsertShipment(id, shipment, `admin:${admin.fullName}`);
     if (shipOrder) await updateOrderStatus(id, "shipped", `admin:${admin.fullName}`, null);
+    if (shipOrder && shipment.status === "out_for_delivery") {
+      const { notifyOrderUpdate } = await import("../order-updates");
+      await notifyOrderUpdate(id, "order_out_for_delivery");
+    }
     // Delhivery AWBs: pull live tracking straight away (may also advance the order automatically).
     let synced = "";
     if (s.trackingNumber && /delhivery/i.test(s.carrier ?? "") && shopIntegrations.delhivery) {
@@ -224,21 +224,24 @@ export async function shipmentAction(orderId: string, input: unknown) {
   });
 }
 
-export async function shiprocketShipmentAction(orderId: string) {
-  return adminAction("orders", "order.shiprocket", async (admin) => {
-    if (!shopIntegrations.shiprocket) throw new ShopError("Shiprocket isn't configured (SHIPROCKET_EMAIL / SHIPROCKET_PASSWORD).", 400);
-    const o = await getOrderById(uuid.parse(orderId));
-    if (!o) throw new ShopError("Order not found.", 404);
-    if (o.payment_method === "cod_advance")
-      throw new ShopError(`Shiprocket can't collect only the balance of a part-paid order. Book this parcel in Shiprocket yourself as COD for ${formatINR(cashDueOnDelivery(o))}, then add the AWB under Shipment.`, 409);
-    const weightKg = Math.max(0.1, o.items.reduce((s, i) => s + i.quantity * 0.25, 0));
-    const r = await shiprocket.createShipment({
-      orderNumber: o.order_number, createdAt: o.created_at, paymentMethod: o.payment_method === "cod" ? "cod" : "razorpay", grandTotal: o.grand_total, address: o.shipping_address, email: o.email,
-      items: o.items.map((i) => ({ name: i.product_name, sku: i.sku, quantity: i.quantity, unitPrice: i.unit_price, hsn: i.hsn_code })), weightKg, dimsCm: { l: 20, b: 15, h: 10 },
-    });
-    await upsertShipment(o.id, { carrier: r.carrier, trackingNumber: r.trackingNumber, trackingUrl: r.trackingNumber ? `https://shiprocket.co/tracking/${r.trackingNumber}` : null, status: "packed", provider: "shiprocket", providerRef: r.providerRef }, `admin:${admin.fullName}`);
+/** Phase 6: book the courier (Shiprocket or Delhivery), save the AWB and label, book the pickup. */
+export async function createShipmentAction(orderId: string, provider: string) {
+  return adminAction("orders", "order.courier_booking", async (admin) => {
+    const id = uuid.parse(orderId);
+    const { bookShipment } = await import("../labels");
+    const r = await bookShipment(id, z.enum(["shiprocket", "delhivery"]).parse(provider), `admin:${admin.fullName}`);
     revalidateAdmin();
-    return { message: `Shiprocket shipment created${r.trackingNumber ? ` (AWB ${r.trackingNumber})` : ""}.`, entity: "order", entityId: orderId };
+    return { message: r.message, entity: "order", entityId: id, details: { provider, awb: r.awb } };
+  });
+}
+
+export async function retryLabelAction(orderId: string) {
+  return adminAction("orders", "order.courier_label", async (admin) => {
+    const id = uuid.parse(orderId);
+    const { retryLabel } = await import("../labels");
+    await retryLabel(id, `admin:${admin.fullName}`);
+    revalidateAdmin();
+    return { message: "Label saved.", entity: "order", entityId: id };
   });
 }
 
@@ -434,6 +437,9 @@ export async function moderateReviewAction(id: string, status: "approved" | "rej
       const avg = n ? (all ?? []).reduce((s, r) => s + r.rating, 0) / n : 0;
       await db().from("shop_products").update({ rating_avg: Math.round(avg * 100) / 100, rating_count: n }).eq("id", data.product_id);
     }
+    // Publish / take down review photos and send the photo-review reward (Phase 4).
+    const { afterModeration } = await import("../reviews");
+    await afterModeration(uuid.parse(id));
     revalidateStore();
     revalidateAdmin();
     return { message: `Review ${status}.`, entity: "review", entityId: id };
@@ -475,5 +481,25 @@ export async function revokeAdminSessionsAction(id: string) {
     if (target === me.id) q = q.neq("id", me.sessionId);
     await q;
     return { message: "Sessions signed out.", entity: "admin", entityId: target };
+  });
+}
+
+// ── COD confirmation (Phase 3) ────────────────────────────────────────────
+export async function codConfirmAction(orderId: string) {
+  return adminAction("orders", "order.cod_confirmed", async () => {
+    const { confirmByAdmin } = await import("../cod-confirm");
+    const row = await confirmByAdmin(uuid.parse(orderId));
+    if (!row) throw new ShopError("This order isn't waiting for confirmation.", 409);
+    revalidateAdmin();
+    return { message: "Marked as confirmed.", entity: "order", entityId: orderId };
+  });
+}
+
+export async function codResendAction(orderId: string) {
+  return adminAction("orders", "order.cod_confirm_resent", async () => {
+    const { resendCodConfirmation } = await import("../cod-confirm");
+    if (!(await resendCodConfirmation(uuid.parse(orderId)))) throw new ShopError("This order isn't waiting for confirmation.", 409);
+    revalidateAdmin();
+    return { message: "Confirmation request sent again.", entity: "order", entityId: orderId };
   });
 }

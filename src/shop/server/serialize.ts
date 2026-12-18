@@ -18,6 +18,8 @@ export function publicCart(c: CartView) {
     customizationLabels: l.customizationLabels,
     lineTotal: l.lineTotal,
     issue: l.issue,
+    kind: l.kind ?? "product",
+    bulkPercent: l.bulkPercent ?? 0,
   });
   const t = c.totals;
   return {
@@ -32,10 +34,22 @@ export function publicCart(c: CartView) {
     bundles: t.bundles.map((b) => ({ name: b.name, discount: b.discount })),
     hasIssues: c.hasIssues,
     personalisedBlocked: c.personalisedBlocked,
+    /** Checkout only: points the customer has and could use here (null = loyalty off / guest). */
+    loyalty: c.loyaltyBalance == null ? null : { balance: c.loyaltyBalance, available: t.loyaltyAvailable, used: t.loyaltyPoints },
+    /** Checkout only: referral discount from a friend's link. */
+    referral: c.referral.status === "none" ? null : c.referral.status === "ok"
+      ? { status: "ok" as const, amount: c.referral.amount, applied: !!t.referral?.applied, message: t.referral?.message ?? null }
+      : { status: "blocked" as const, amount: 0, applied: false, message: c.referral.message },
     totals: {
       subtotal: t.subtotal,
       discountTotal: t.discountTotal,
       bundleDiscount: t.bundleDiscount,
+      bulkDiscount: t.bulkDiscount,
+      prepaidDiscount: t.prepaidDiscount,
+      referralDiscount: t.referralDiscount,
+      loyaltyDiscount: t.loyaltyDiscount,
+      loyaltyPoints: t.loyaltyPoints,
+      giftWrapFee: t.giftWrapFee,
       shippingTotal: t.shippingTotal,
       shippingFreeReason: t.shippingFreeReason,
       amountForFreeShipping: t.amountForFreeShipping,

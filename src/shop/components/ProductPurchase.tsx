@@ -1,12 +1,15 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
-import { useMemo, useReducer, useState } from "react";
+import { useEffect, useMemo, useReducer, useState } from "react";
 import Image from "next/image";
 import { Check, Heart, LoaderCircle, MapPin, PackageCheck, Ruler, ShieldCheck, Truck } from "lucide-react";
 import { shopHref } from "@/shop/config";
 import { PINCODE_RE } from "@/shop/lib/india";
 import { unengravableChars, unengravableMessage } from "@/shop/lib/customization";
+import { bulkTierFor } from "@/shop/lib/pricing";
+import { tierRows } from "@/shop/lib/bulk";
 import { formatINR } from "@/shop/lib/money";
 import { initialPinCheck, pinCheckReducer, type PinResult } from "@/shop/lib/pin-check";
 import { formatDims, sizeRows } from "@/shop/lib/sizes";
@@ -19,16 +22,27 @@ import { PersonalisationPreview } from "./PersonalisationPreview";
 import { useShop } from "./ShopProvider";
 import { Price } from "./ui";
 
-export function ProductPurchase({ product, compact = false, onAdded, livePreview = false }: { product: ProductDetail; compact?: boolean; onAdded?: () => void; livePreview?: boolean }) {
+const BulkQuoteForm = dynamic(() => import("./BulkQuoteForm"), { ssr: false });
+
+export function ProductPurchase({ product, compact = false, onAdded, livePreview = false, bulk, hideSecure = false }: { /** Phase 7: the editable trust badges already say it. */ hideSecure?: boolean; product: ProductDetail; compact?: boolean; onAdded?: () => void; livePreview?: boolean; bulk?: { tiers: boolean; quoteMin: number | null } }) {
   const router = useRouter();
   const { addToCart, wishlist, toggleWishlist } = useShop();
   const firstAvailable = product.variants.find((v) => v.available) ?? product.variants[0];
   const [sel, setSel] = useState<Record<string, string>>(firstAvailable?.options ?? {});
+  // Phase 8: links from the Google feed (?variant=<id>) open with that variant selected.
+  useEffect(() => {
+    if (compact) return;
+    const id = new URLSearchParams(window.location.search).get("variant");
+    const v = id ? product.variants.find((x) => x.id === id) : null;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- reading the browser URL after mount
+    if (v) setSel(v.options);
+  }, [compact, product.variants]);
   const [custom, setCustom] = useState<CustomizationInput>({});
   const [qty, setQty] = useState(1);
   const [busy, setBusy] = useState<"cart" | "buy" | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [compare, setCompare] = useState(false);
+  const [bulkOpen, setBulkOpen] = useState(false);
 
   const variant: VariantView | undefined = useMemo(
     () => (product.axes.length ? product.variants.find((v) => product.axes.every((a) => v.options[a.name] === sel[a.name])) : product.variants[0]),
@@ -91,6 +105,9 @@ export function ProductPurchase({ product, compact = false, onAdded, livePreview
   const unit = variant ? (variant.salePrice ?? variant.price) + surcharge : 0;
   const outOfStock = !variant || !variant.available;
   const maxQty = variant?.trackInventory ? Math.min(variant.stock, 99) : 99;
+  // Bulk tier preview for this quantity (the cart applies it on the server).
+  const tierNow = bulk?.tiers && variant ? bulkTierFor(variant.bulkTiers, qty) : null;
+  const lineEstimate = unit * qty * (1 - (tierNow?.percent ?? 0) / 100);
   const saved = wishlist.has(product.id);
 
   return (
@@ -256,8 +273,8 @@ export function ProductPurchase({ product, compact = false, onAdded, livePreview
 
       <div className="flex flex-wrap items-center gap-3">
         <QuantityStepper value={qty} max={maxQty} onChange={setQty} disabled={outOfStock} />
-        <button type="button" onClick={() => add(false)} disabled={outOfStock || !!busy} className="inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-full bg-ink-900 px-6 font-semibold text-white transition hover:bg-ink-700 disabled:opacity-50">
-          {busy === "cart" && <LoaderCircle className="h-4 w-4 animate-spin" />} Add to cart {variant && !outOfStock && <span className="opacity-70">· {formatINR(unit * qty)}</span>}
+        <button type="button" onClick={() => add(false)} disabled={outOfStock || !!busy} className="inline-flex h-12 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-full bg-ink-900 px-5 font-semibold text-white transition hover:bg-ink-700 disabled:opacity-50">
+          {busy === "cart" && <LoaderCircle className="h-4 w-4 animate-spin" />} Add to cart {variant && !outOfStock && <span className="hidden opacity-70 min-[400px]:inline">· {formatINR(Math.round(lineEstimate * 100) / 100)}</span>}
         </button>
         {!compact && (
           <button type="button" onClick={() => toggleWishlist(product.id)} aria-pressed={saved} className="inline-flex h-12 w-12 items-center justify-center rounded-full border border-line bg-white hover:border-accent" aria-label={saved ? "Remove from wishlist" : "Save to wishlist"}>
@@ -269,11 +286,41 @@ export function ProductPurchase({ product, compact = false, onAdded, livePreview
         {busy === "buy" && <LoaderCircle className="h-4 w-4 animate-spin" />} Buy now
       </button>
 
+      {!compact && bulk?.tiers && variant && variant.bulkTiers.length > 0 && (
+        <div className="rounded-2xl border border-line p-4">
+          <p className="text-sm font-semibold">Buy more, save more</p>
+          <table className="mt-2 w-full text-sm">
+            <tbody>
+              {tierRows(variant.bulkTiers, unit).map((t) => {
+                const active = bulkTierFor(variant.bulkTiers, qty)?.minQty === t.minQty;
+                return (
+                  <tr key={t.minQty} className={`border-t border-line first:border-0 ${active ? "font-semibold text-success" : ""}`}>
+                    <td className="py-1.5">{t.minQty}+ pieces</td>
+                    <td className="py-1.5">{t.percent}% off</td>
+                    <td className="py-1.5 text-right">{formatINR(t.unitPrice)} each</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          <p className="mt-2 text-xs text-muted">Applied in your cart. Pieces of this item add up across options and personalisations.</p>
+        </div>
+      )}
+      {!compact && bulk?.quoteMin && (
+        bulkOpen ? (
+          <BulkQuoteForm productId={product.id} variantId={variant?.id ?? null} productName={product.name} minQty={bulk.quoteMin} initialQty={qty} onClose={() => setBulkOpen(false)} />
+        ) : qty >= Math.min(bulk.quoteMin, maxQty) ? (
+          <button type="button" onClick={() => setBulkOpen(true)} className="inline-flex h-12 w-full items-center justify-center rounded-full border-2 border-ink-900 font-semibold hover:bg-paper">Request bulk quote</button>
+        ) : (
+          <p className="text-sm text-muted">Need {bulk.quoteMin}+ pieces? <button type="button" onClick={() => setBulkOpen(true)} className="font-semibold text-accent-ink underline">Request a bulk quote</button></p>
+        )
+      )}
+
       {!compact && <DeliveryChecker leadDays={product.leadTimeDays} />}
       {!compact && (
         <ul className="grid gap-3 text-sm text-muted sm:grid-cols-3">
           <li className="flex items-center gap-2"><PackageCheck className="h-4 w-4 text-accent-ink" /> {product.leadTimeDays ? `Printed to order · ships in ~${product.leadTimeDays + 1} days` : "Ready to ship"}</li>
-          <li className="flex items-center gap-2"><ShieldCheck className="h-4 w-4 text-accent-ink" /> Secure payment</li>
+          {!hideSecure && <li className="flex items-center gap-2"><ShieldCheck className="h-4 w-4 text-accent-ink" /> Secure payment</li>}
           <li className="flex items-center gap-2"><Truck className="h-4 w-4 text-accent-ink" /> Pan-India delivery</li>
         </ul>
       )}

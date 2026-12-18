@@ -74,4 +74,40 @@ describe("admin roles", () => {
     expect(can("staff", "refunds")).toBe(false);
     expect(can("staff", "orders")).toBe(true);
   });
+  it("lets only owners and managers create quote pay links", () => {
+    expect(can("owner", "quotes")).toBe(true);
+    expect(can("manager", "quotes")).toBe(true);
+    expect(can("staff", "quotes")).toBe(false);
+  });
+  it("lets staff handle returns and the photo before dispatch, but not refund them (Phase 4)", () => {
+    // Returns, printing photos: "orders". Refunding a return also needs "refunds".
+    expect(can("staff", "orders")).toBe(true);
+    expect(can("staff", "refunds")).toBe(false);
+    expect(can("manager", "refunds")).toBe(true);
+  });
+  it("keeps reminder campaigns to owners and managers (Phase 4)", () => {
+    expect(can("owner", "discounts")).toBe(true);
+    expect(can("manager", "discounts")).toBe(true);
+    expect(can("staff", "discounts")).toBe(false);
+  });
+  it("lets every role moderate reviews (photo rewards are sent on approval)", () => {
+    for (const r of ["owner", "manager", "staff"] as const) expect(can(r, "reviews")).toBe(true);
+  });
+  it("limits Phase 5 marketing tools: campaigns (discounts), looks (content), points and referrals (customers)", () => {
+    for (const p of ["discounts", "content", "customers"] as const) {
+      expect(can("owner", p)).toBe(true);
+      expect(can("manager", p)).toBe(true);
+      expect(can("staff", p)).toBe(false);
+    }
+    // The loyalty and referral amounts are store settings: owner only.
+    expect(can("manager", "settings")).toBe(false);
+  });
+  it("gives the production role the print farm only (no prices, orders or customers)", () => {
+    for (const p of ["production", "filament"] as const) for (const r of ["owner", "manager", "staff", "production"] as const) expect(can(r, p)).toBe(true);
+    for (const p of ["dashboard", "orders", "refunds", "customers", "products", "inventory", "discounts", "content", "reviews", "settings", "team", "quotes", "analytics", "templates"] as const) expect(can("production", p)).toBe(false);
+    expect(can("manager", "analytics")).toBe(true);
+    expect(can("manager", "templates")).toBe(true);
+    expect(can("staff", "analytics")).toBe(false);
+    expect(can("staff", "templates")).toBe(false);
+  });
 });

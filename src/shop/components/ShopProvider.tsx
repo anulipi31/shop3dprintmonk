@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { CircleCheck, TriangleAlert, X } from "lucide-react";
 import type { PublicCart } from "@/shop/server/serialize";
 import { track } from "@/lib/analytics";
+import { shopEvent } from "@/shop/lib/events-client";
 import { api, ApiError } from "./api";
 
 type Toast = { id: number; tone: "success" | "error"; text: string };
@@ -67,6 +68,7 @@ export function ShopProvider({ children }: { children: ReactNode }) {
         const c = await api<PublicCart>("/cart", { body: { variantId, quantity, customization } });
         setCart(c);
         track("shop_add_to_cart", { value: c.totals.subtotal, currency: "INR" });
+        shopEvent("add_to_cart");
         if (opts.openDrawer !== false) setDrawerOpen(true);
         else toast("Added to your cart");
         return true;

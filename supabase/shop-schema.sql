@@ -587,6 +587,13 @@ declare
   v_used       integer;
   v_prior      integer;
   v_stock      integer;
+  v_link       record;
+  v_link_id    uuid;
+  v_print      record;
+  v_points     integer := coalesce((p_order->>'loyalty_points_redeemed')::integer, 0);
+  v_ref_code   text := nullif(p_order->>'referral_code', '');
+  v_ref        record;
+  v_phone10    text := right(regexp_replace(coalesce(p_order->>'phone', ''), '\D', '', 'g'), 10);
 begin
   if p_order->>'idempotency_key' is not null then
     select id, order_number into v_existing from shop_orders where idempotency_key = p_order->>'idempotency_key';
@@ -595,8 +602,50 @@ begin
     end if;
   end if;
 
+  -- Lines without a variant are only allowed for custom prints and pay-link orders (Phase 2).
+  if exists (select 1 from jsonb_array_elements(p_items) e
+              where nullif(e.value->>'variant_id', '') is null
+                and nullif(e.value->>'custom_print_id', '') is null
+                and nullif(p_order->>'pay_link_id', '') is null) then
+    raise exception 'SHOP_UNAVAILABLE:item';
+  end if;
+
+  -- Pay link: must be active and unexpired; one live order per link.
+  if nullif(p_order->>'pay_link_id', '') is not null then
+    select * into v_link from shop_pay_links where id = (p_order->>'pay_link_id')::uuid for update;
+    if not found or v_link.status <> 'active' or v_link.valid_until <= now() then
+      raise exception 'SHOP_PAY_LINK_INVALID';
+    end if;
+    v_link_id := v_link.id;
+    if v_link.order_id is not null then
+      select id, order_number into v_existing from shop_orders
+       where id = v_link.order_id and status <> 'cancelled' and payment_status in ('pending', 'failed');
+      if found then
+        return jsonb_build_object('id', v_existing.id, 'order_number', v_existing.order_number, 'duplicate', true);
+      end if;
+    end if;
+  end if;
+
+  -- Custom prints: the stored, server-priced print must still be in this shopper's cart at the same price.
+  for v_item in select value from jsonb_array_elements(p_items) where nullif(value->>'custom_print_id', '') is not null order by value->>'custom_print_id' loop
+    select * into v_print from shop_custom_prints where id = (v_item->>'custom_print_id')::uuid for update;
+    if not found or v_print.owner_key is distinct from p_order->>'owner_key'
+       or abs(v_print.unit_price - (v_item->>'unit_price')::numeric) > 0.005
+       or v_print.quantity <> (v_item->>'quantity')::integer then
+      raise exception 'SHOP_CUSTOM_CHANGED';
+    end if;
+    if v_print.status = 'reserved' then
+      -- Still reserved by an earlier unpaid attempt: allowed only if that order wasn't paid.
+      if exists (select 1 from shop_orders o where o.id = v_print.order_id and o.payment_status not in ('pending', 'failed') and o.status <> 'cancelled') then
+        raise exception 'SHOP_CUSTOM_CHANGED';
+      end if;
+    elsif v_print.status <> 'in_cart' then
+      raise exception 'SHOP_CUSTOM_CHANGED';
+    end if;
+  end loop;
+
   -- Lock variants in a stable order to avoid deadlocks between concurrent checkouts.
-  for v_item in select value from jsonb_array_elements(p_items) order by value->>'variant_id' loop
+  for v_item in select value from jsonb_array_elements(p_items) where nullif(value->>'variant_id', '') is not null order by value->>'variant_id' loop
     v_qty := (v_item->>'quantity')::integer;
     select v.id, v.stock, v.track_inventory, v.is_active, p.status, p.name
       into v_variant
@@ -631,12 +680,39 @@ begin
     end if;
   end if;
 
+  -- Loyalty points (Phase 5): the balance is checked under a lock on the customer.
+  if v_points < 0 or (v_points > 0 and v_customer is null) then raise exception 'SHOP_POINTS_INVALID'; end if;
+  if v_points > 0 then
+    perform 1 from shop_customers where id = v_customer for update;
+    if shop_loyalty_balance(v_customer) < v_points then raise exception 'SHOP_POINTS_CHANGED'; end if;
+  end if;
+
+  -- Referral (Phase 5): a friend's first order only, never the referrer's own details.
+  -- (Address and device checks are done by the server before this.)
+  if v_ref_code is not null then
+    select c.customer_id, c.is_active, cu.email, cu.phone, cu.status into v_ref
+      from shop_referral_codes c join shop_customers cu on cu.id = c.customer_id
+     where c.code = v_ref_code;
+    if not found or not v_ref.is_active or v_ref.status <> 'active' then raise exception 'SHOP_REFERRAL_INVALID'; end if;
+    if v_ref.customer_id = v_customer or lower(v_ref.email) = v_email
+       or (length(v_phone10) = 10 and right(regexp_replace(coalesce(v_ref.phone, ''), '\D', '', 'g'), 10) = v_phone10) then
+      raise exception 'SHOP_REFERRAL_SELF';
+    end if;
+    if exists (select 1 from shop_orders o
+                where o.status <> 'cancelled'
+                  and (lower(o.email) = v_email or (v_customer is not null and o.customer_id = v_customer)
+                       or (length(v_phone10) = 10 and right(regexp_replace(o.phone, '\D', '', 'g'), 10) = v_phone10))) then
+      raise exception 'SHOP_REFERRAL_FIRST_ORDER';
+    end if;
+  end if;
+
   insert into shop_orders (
     order_number, idempotency_key, access_key, owner_key, customer_id, email, phone, customer_name,
     status, payment_status, payment_method, shipping_address, billing_address, gstin, business_name,
     shipping_method, shipping_method_label, estimated_delivery_from, estimated_delivery_to,
     subtotal, discount_total, shipping_total, cod_fee, tax_total, grand_total, prices_include_tax, tax_breakdown,
-    coupon_id, coupon_code, notes, ip_hash, advance_amount
+    coupon_id, coupon_code, notes, ip_hash, advance_amount, pay_link_id, prepaid_discount,
+    gift_message, gift_wrap, gift_wrap_fee, hide_prices, loyalty_points_redeemed, loyalty_discount, referral_code, referral_discount
   ) values (
     p_order->>'order_number', p_order->>'idempotency_key', p_order->>'access_key', p_order->>'owner_key', v_customer,
     p_order->>'email', p_order->>'phone', p_order->>'customer_name',
@@ -648,22 +724,35 @@ begin
     (p_order->>'cod_fee')::numeric, (p_order->>'tax_total')::numeric, (p_order->>'grand_total')::numeric,
     coalesce((p_order->>'prices_include_tax')::boolean, true), coalesce(p_order->'tax_breakdown', '{}'::jsonb),
     nullif(p_order->>'coupon_id', '')::uuid, nullif(p_order->>'coupon_code', ''), nullif(p_order->>'notes', ''), p_order->>'ip_hash',
-    coalesce((p_order->>'advance_amount')::numeric, 0)
+    coalesce((p_order->>'advance_amount')::numeric, 0), nullif(p_order->>'pay_link_id', '')::uuid,
+    coalesce((p_order->>'prepaid_discount')::numeric, 0),
+    nullif(p_order->>'gift_message', ''), coalesce((p_order->>'gift_wrap')::boolean, false), coalesce((p_order->>'gift_wrap_fee')::numeric, 0),
+    coalesce((p_order->>'hide_prices')::boolean, false), v_points, coalesce((p_order->>'loyalty_discount')::numeric, 0),
+    v_ref_code, coalesce((p_order->>'referral_discount')::numeric, 0)
   ) returning id into v_order_id;
+
+  if v_link_id is not null then
+    update shop_pay_links set order_id = v_order_id, updated_at = now() where id = v_link_id;
+  end if;
 
   for v_item in select value from jsonb_array_elements(p_items) loop
     v_qty := (v_item->>'quantity')::integer;
     insert into shop_order_items (
       order_id, product_id, variant_id, product_name, variant_title, sku, image_url, hsn_code, quantity,
-      unit_price, customization, line_subtotal, discount, tax_rate, tax_amount, line_total
+      unit_price, customization, line_subtotal, discount, tax_rate, tax_amount, line_total, custom_print_id
     ) values (
-      v_order_id, (v_item->>'product_id')::uuid, (v_item->>'variant_id')::uuid, v_item->>'product_name', v_item->>'variant_title',
+      v_order_id, nullif(v_item->>'product_id', '')::uuid, nullif(v_item->>'variant_id', '')::uuid, v_item->>'product_name', v_item->>'variant_title',
       v_item->>'sku', v_item->>'image_url', v_item->>'hsn_code', v_qty, (v_item->>'unit_price')::numeric,
       coalesce(v_item->'customization', '{}'::jsonb), (v_item->>'line_subtotal')::numeric, (v_item->>'discount')::numeric,
-      (v_item->>'tax_rate')::numeric, (v_item->>'tax_amount')::numeric, (v_item->>'line_total')::numeric
+      (v_item->>'tax_rate')::numeric, (v_item->>'tax_amount')::numeric, (v_item->>'line_total')::numeric,
+      nullif(v_item->>'custom_print_id', '')::uuid
     );
+    if nullif(v_item->>'custom_print_id', '') is not null then
+      update shop_custom_prints set status = 'reserved', order_id = v_order_id, updated_at = now()
+       where id = (v_item->>'custom_print_id')::uuid;
+    end if;
     update shop_variants set stock = stock - v_qty
-     where id = (v_item->>'variant_id')::uuid and track_inventory
+     where id = nullif(v_item->>'variant_id', '')::uuid and track_inventory
      returning stock into v_stock;
     if found then
       insert into shop_inventory_movements (variant_id, delta, stock_after, reason, order_id, note)
@@ -675,6 +764,22 @@ begin
     update shop_coupons set used_count = used_count + 1 where id = (p_order->>'coupon_id')::uuid;
     insert into shop_coupon_redemptions (coupon_id, order_id, customer_id, email)
     values ((p_order->>'coupon_id')::uuid, v_order_id, v_customer, p_order->>'email');
+  end if;
+
+  if v_points > 0 then
+    insert into shop_loyalty_ledger (customer_id, order_id, kind, points, note)
+    values (v_customer, v_order_id, 'redeem', -v_points, 'Used on order ' || (p_order->>'order_number'));
+  end if;
+
+  if v_ref_code is not null then
+    begin
+      insert into shop_referrals (referrer_id, code, order_id, friend_customer_id, friend_email, friend_key, friend_phone, friend_discount)
+      values (v_ref.customer_id, v_ref_code, v_order_id, v_customer, p_order->>'email',
+              coalesce(nullif(p_order->>'referral_friend_key', ''), v_email), nullif(v_phone10, ''),
+              coalesce((p_order->>'referral_discount')::numeric, 0));
+    exception when unique_violation then
+      raise exception 'SHOP_REFERRAL_USED';
+    end;
   end if;
 
   insert into shop_order_events (order_id, status, payment_status, note, actor)
@@ -713,6 +818,12 @@ begin
     if found then update shop_coupons set used_count = greatest(used_count - 1, 0) where id = v_order.coupon_id; end if;
   end if;
 
+  -- Phase 5: give back loyalty points spent on the order, take back points earned on it,
+  -- and free a pending referral so the friend can use it on another order.
+  perform shop_loyalty_settle(p_order_id, 1);
+  update shop_referrals set status = 'void', voided_at = now(), void_reason = left('Order ' || p_reason, 200)
+   where order_id = p_order_id and status = 'pending';
+
   update shop_orders set stock_released = true where id = p_order_id;
   return true;
 end $$;
@@ -746,6 +857,14 @@ begin
 
   -- Payment arrived after the unpaid order had expired: keep the money, flag for review.
   v_late := v_order.stock_released or v_order.status = 'cancelled';
+
+  -- Phase 2: a paid order uses up its custom prints and its pay link (links work only once).
+  update shop_custom_prints set status = 'ordered', order_id = p_order_id, updated_at = now()
+   where id in (select custom_print_id from shop_order_items where order_id = p_order_id and custom_print_id is not null);
+  if v_order.pay_link_id is not null then
+    update shop_pay_links set status = 'used', order_id = p_order_id, used_at = now(), updated_at = now()
+     where id = v_order.pay_link_id;
+  end if;
 
   -- Partial COD: the online payment is only the advance. The balance stays due in cash
   -- ('cod_pending') and the order becomes fully paid when it is delivered.
@@ -1176,6 +1295,986 @@ as $$
    order by together desc, oi2.product_id
    limit least(greatest(coalesce(p_limit, 8), 1), 24);
 $$;
+
+-- ── v4: custom 3D printing, pay links and bulk pricing (Phase 2) — safe to re-run ──
+
+-- Bulk / B2B quantity tiers: [{ "minQty": 10, "percent": 5 }, …]. A variant's tiers override its product's.
+alter table public.shop_products add column if not exists bulk_tiers jsonb not null default '[]'::jsonb;
+alter table public.shop_variants add column if not exists bulk_tiers jsonb;
+-- Show "Request bulk quote" from this quantity (null = store default).
+alter table public.shop_products add column if not exists bulk_quote_min_qty integer;
+do $$ begin
+  alter table public.shop_products drop constraint if exists shop_products_bulk_tiers_check;
+  alter table public.shop_products add constraint shop_products_bulk_tiers_check check (jsonb_typeof(bulk_tiers) = 'array');
+  alter table public.shop_variants drop constraint if exists shop_variants_bulk_tiers_check;
+  alter table public.shop_variants add constraint shop_variants_bulk_tiers_check check (bulk_tiers is null or jsonb_typeof(bulk_tiers) = 'array');
+  alter table public.shop_products drop constraint if exists shop_products_bulk_quote_check;
+  alter table public.shop_products add constraint shop_products_bulk_quote_check check (bulk_quote_min_qty is null or bulk_quote_min_qty between 2 and 100000);
+end $$;
+
+-- Upload-to-buy custom prints. The file lives in the private quote bucket; the price is
+-- computed on the server from the measured model and the pricing config.
+create table if not exists public.shop_custom_prints (
+  id             uuid primary key default gen_random_uuid(),
+  owner_key      text not null,
+  storage_path   text not null,
+  file_name      text not null,
+  file_ext       text not null check (file_ext in ('stl', 'obj', '3mf')),
+  file_size      bigint not null check (file_size > 0),
+  analysis       jsonb not null,
+  -- Options and price are set when the customer adds the print to the cart ('measured' → 'in_cart').
+  technology     text check (technology in ('fdm', 'sla')),
+  material_slug  text,
+  material_name  text,
+  colour         text,
+  quality        text check (quality in ('draft', 'standard', 'fine')),
+  quantity       integer check (quantity between 1 and 999),
+  unit_price     numeric(12, 2) check (unit_price > 0),
+  gst_rate       numeric(5, 2) not null default 18,
+  status         text not null default 'measured' check (status in ('measured', 'in_cart', 'reserved', 'ordered', 'removed')),
+  order_id       uuid references public.shop_orders (id) on delete set null,
+  created_at     timestamptz not null default now(),
+  updated_at     timestamptz not null default now(),
+  expires_at     timestamptz not null default now() + interval '30 days'
+);
+create index if not exists shop_custom_prints_owner_idx on public.shop_custom_prints (owner_key, status);
+create index if not exists shop_custom_prints_order_idx on public.shop_custom_prints (order_id);
+create index if not exists shop_custom_prints_cleanup_idx on public.shop_custom_prints (status, expires_at);
+do $$ begin
+  alter table public.shop_custom_prints drop constraint if exists shop_custom_prints_priced_check;
+  alter table public.shop_custom_prints add constraint shop_custom_prints_priced_check
+    check (status in ('measured', 'removed') or (unit_price is not null and quantity is not null and material_slug is not null and colour is not null and quality is not null and technology is not null));
+end $$;
+
+-- Quote-to-order pay links: fixed items and price, a validity date, one paid order.
+-- Only the SHA-256 of the secret in /pay/<secret> is stored.
+create table if not exists public.shop_pay_links (
+  id               uuid primary key default gen_random_uuid(),
+  token_hash       text not null unique,
+  reference        text not null unique,
+  enquiry_id       uuid references public.enquiries (id) on delete set null,
+  customer_name    text not null,
+  email            text not null,
+  phone            text not null,
+  items            jsonb not null check (jsonb_typeof(items) = 'array'),
+  shipping_amount  numeric(12, 2) not null default 0 check (shipping_amount >= 0),
+  total            numeric(12, 2) not null check (total > 0),
+  note             text,
+  valid_until      timestamptz not null,
+  status           text not null default 'active' check (status in ('active', 'used', 'cancelled')),
+  order_id         uuid references public.shop_orders (id) on delete set null,
+  created_by       uuid references public.shop_admins (id) on delete set null,
+  used_at          timestamptz,
+  created_at       timestamptz not null default now(),
+  updated_at       timestamptz not null default now()
+);
+create index if not exists shop_pay_links_created_idx on public.shop_pay_links (created_at desc);
+
+alter table public.shop_order_items add column if not exists custom_print_id uuid references public.shop_custom_prints (id) on delete set null;
+alter table public.shop_orders add column if not exists pay_link_id uuid references public.shop_pay_links (id) on delete set null;
+create index if not exists shop_orders_pay_link_idx on public.shop_orders (pay_link_id) where pay_link_id is not null;
+
+do $$
+declare t text;
+begin
+  foreach t in array array['shop_custom_prints', 'shop_pay_links'] loop
+    execute format('alter table public.%I enable row level security', t);
+  end loop;
+end $$;
+
+-- Clean up custom prints nobody bought: returns the storage paths so the server can delete the files.
+create or replace function public.shop_expire_custom_prints(p_limit integer default 200)
+returns table (id uuid, storage_path text)
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  return query
+  with gone as (
+    select c.id from shop_custom_prints c
+     where c.expires_at < now() and c.status in ('measured', 'in_cart', 'removed')
+     order by c.expires_at
+     limit least(greatest(coalesce(p_limit, 200), 1), 1000)
+     for update skip locked
+  )
+  delete from shop_custom_prints c using gone where c.id = gone.id
+  returning c.id, c.storage_path;
+end $$;
+
+-- ── Phase 3: checkout and payment ───────────────────────────────────────────
+-- Discount for paying online: stored per order, only ever on online (Razorpay) orders.
+alter table public.shop_orders add column if not exists prepaid_discount numeric(12, 2) not null default 0;
+do $$ begin
+  alter table public.shop_orders drop constraint if exists shop_orders_prepaid_discount_check;
+  alter table public.shop_orders add constraint shop_orders_prepaid_discount_check
+    check (prepaid_discount >= 0 and (prepaid_discount = 0 or payment_method = 'razorpay'));
+end $$;
+
+-- COD confirmation: the customer confirms by link (token hash only) or by replying YES.
+alter table public.shop_orders add column if not exists cod_confirm_status text;
+alter table public.shop_orders add column if not exists cod_confirm_token_hash text;
+alter table public.shop_orders add column if not exists cod_confirm_channel text;
+alter table public.shop_orders add column if not exists cod_confirm_sent_at timestamptz;
+alter table public.shop_orders add column if not exists cod_confirmed_at timestamptz;
+alter table public.shop_orders add column if not exists cod_confirm_flagged_at timestamptz;
+do $$ begin
+  alter table public.shop_orders drop constraint if exists shop_orders_cod_confirm_status_check;
+  alter table public.shop_orders add constraint shop_orders_cod_confirm_status_check
+    check (cod_confirm_status is null or cod_confirm_status in ('pending', 'confirmed', 'cancelled'));
+end $$;
+create unique index if not exists shop_orders_cod_confirm_token_idx on public.shop_orders (cod_confirm_token_hash) where cod_confirm_token_hash is not null;
+create index if not exists shop_orders_cod_pending_idx on public.shop_orders (cod_confirm_sent_at) where cod_confirm_status = 'pending';
+
+-- One-time sign-in codes. Only salted hashes of the identifier's code are stored.
+create table if not exists public.shop_login_codes (
+  id               uuid primary key default gen_random_uuid(),
+  identifier_hash  text not null,
+  channel          text not null check (channel in ('email', 'phone')),
+  salt             text not null,
+  code_hash        text not null,
+  attempts         integer not null default 0,
+  expires_at       timestamptz not null,
+  consumed_at      timestamptz,
+  ip_hash          text,
+  created_at       timestamptz not null default now()
+);
+create index if not exists shop_login_codes_identifier_idx on public.shop_login_codes (identifier_hash, created_at desc);
+create index if not exists shop_login_codes_expires_idx on public.shop_login_codes (expires_at);
+
+-- PIN code → city/state answers from the lookup API, cached for 30 days.
+create table if not exists public.shop_pincode_cache (
+  pincode     text primary key check (pincode ~ '^[1-9][0-9]{5}$'),
+  city        text,
+  state       text,
+  fetched_at  timestamptz not null default now()
+);
+
+-- Abandoned cart recovery: how to reach the shopper (only with consent), and the one reminder.
+alter table public.shop_carts add column if not exists contact_email text;
+alter table public.shop_carts add column if not exists contact_phone text;
+alter table public.shop_carts add column if not exists contact_name text;
+alter table public.shop_carts add column if not exists marketing_consent boolean not null default false;
+alter table public.shop_carts add column if not exists whatsapp_consent boolean not null default false;
+alter table public.shop_carts add column if not exists contact_at timestamptz;
+alter table public.shop_carts add column if not exists reminder_sent_at timestamptz;
+alter table public.shop_carts add column if not exists reminder_token_hash text;
+alter table public.shop_carts add column if not exists reminder_coupon text;
+alter table public.shop_carts add column if not exists recovered_at timestamptz;
+create unique index if not exists shop_carts_reminder_token_idx on public.shop_carts (reminder_token_hash) where reminder_token_hash is not null;
+create index if not exists shop_carts_reminder_due_idx on public.shop_carts (updated_at) where reminder_sent_at is null;
+
+-- "Don't send me cart reminders": hashes of the email / 10-digit mobile.
+create table if not exists public.shop_cart_reminder_optouts (
+  contact_hash  text primary key,
+  created_at    timestamptz not null default now()
+);
+
+do $$
+declare t text;
+begin
+  foreach t in array array['shop_login_codes', 'shop_pincode_cache', 'shop_cart_reminder_optouts'] loop
+    execute format('alter table public.%I enable row level security', t);
+  end loop;
+end $$;
+
+-- Check a one-time code atomically: locks the row, counts the attempt, and
+-- consumes the code on success or on the last allowed wrong guess.
+-- Returns 'ok' | 'wrong' | 'locked' | 'expired'.
+create or replace function public.shop_login_code_check(p_id uuid, p_code_hash text, p_max_attempts integer default 5)
+returns text
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare r shop_login_codes%rowtype;
+begin
+  select * into r from shop_login_codes where id = p_id for update;
+  if not found or r.consumed_at is not null or r.expires_at <= now() then
+    return 'expired';
+  end if;
+  if r.code_hash = p_code_hash then
+    update shop_login_codes set attempts = attempts + 1, consumed_at = now() where id = p_id;
+    return 'ok';
+  end if;
+  update shop_login_codes set attempts = attempts + 1 where id = p_id returning * into r;
+  if r.attempts >= greatest(coalesce(p_max_attempts, 5), 1) then
+    update shop_login_codes set consumed_at = now() where id = p_id; -- last wrong guess burns the code
+    return 'locked';
+  end if;
+  return 'wrong';
+end $$;
+
+-- ── Phase 4: after purchase — safe to re-run ───────────────────────────────
+-- New order status "Printing" between Processing and Ready for shipment.
+-- (Postgres can't use a new enum value in the same transaction, so nothing below refers to it.)
+alter type public.shop_order_status add value if not exists 'printing' before 'ready_for_shipment';
+
+-- WhatsApp order updates (checkout opt-in), photo of the finished item, delivery time
+-- (starts the return window and the review / "order again" timers) and one-off sends.
+alter table public.shop_orders add column if not exists whatsapp_updates boolean not null default false;
+alter table public.shop_orders add column if not exists printing_photo_path text;
+alter table public.shop_orders add column if not exists printing_photo_at timestamptz;
+alter table public.shop_orders add column if not exists delivered_at timestamptz;
+alter table public.shop_orders add column if not exists review_token_hash text;
+alter table public.shop_orders add column if not exists review_request_sent_at timestamptz;
+alter table public.shop_orders add column if not exists reorder_reminder_sent_at timestamptz;
+create unique index if not exists shop_orders_review_token_idx on public.shop_orders (review_token_hash) where review_token_hash is not null;
+create index if not exists shop_orders_delivered_idx on public.shop_orders (delivered_at) where delivered_at is not null;
+-- Orders delivered before this version: take the time of their "Delivered" history entry.
+update public.shop_orders o
+   set delivered_at = coalesce(
+     (select max(e.created_at) from public.shop_order_events e where e.order_id = o.id and e.status = 'delivered'),
+     (select max(s.delivered_at) from public.shop_shipments s where s.order_id = o.id),
+     o.updated_at)
+ where o.status = 'delivered' and o.delivered_at is null;
+
+-- Stock movements caused by returns (restock) and replacements (a new unit goes out).
+do $$ begin
+  alter table public.shop_inventory_movements drop constraint if exists shop_inventory_movements_reason_check;
+  alter table public.shop_inventory_movements add constraint shop_inventory_movements_reason_check
+    check (reason in ('order', 'cancellation', 'refund', 'payment_expired', 'adjustment', 'restock', 'import', 'initial', 'return', 'replacement'));
+end $$;
+
+-- Self-service returns and replacements.
+create table if not exists public.shop_returns (
+  id                  uuid primary key default gen_random_uuid(),
+  return_number       text not null unique,
+  order_id            uuid not null references public.shop_orders (id) on delete cascade,
+  customer_id         uuid references public.shop_customers (id) on delete set null,
+  type                text not null check (type in ('return', 'replacement')),
+  status              text not null default 'requested' check (status in ('requested', 'approved', 'rejected', 'received', 'refunded', 'replaced', 'closed')),
+  reason              text not null,
+  details             text check (char_length(details) <= 2000),
+  admin_note          text check (char_length(admin_note) <= 1000),
+  refund_amount       numeric(12, 2) check (refund_amount is null or refund_amount >= 0),
+  restocked_at        timestamptz,
+  replacement_sent_at timestamptz,
+  decided_at          timestamptz,
+  closed_at           timestamptz,
+  created_at          timestamptz not null default now(),
+  updated_at          timestamptz not null default now()
+);
+create index if not exists shop_returns_order_idx on public.shop_returns (order_id, created_at desc);
+create index if not exists shop_returns_status_idx on public.shop_returns (status, created_at desc);
+
+create table if not exists public.shop_return_items (
+  return_id      uuid not null references public.shop_returns (id) on delete cascade,
+  order_item_id  uuid not null references public.shop_order_items (id) on delete cascade,
+  quantity       integer not null check (quantity > 0),
+  primary key (return_id, order_item_id)
+);
+
+create table if not exists public.shop_return_photos (
+  id            uuid primary key default gen_random_uuid(),
+  return_id     uuid not null references public.shop_returns (id) on delete cascade,
+  storage_path  text not null,
+  created_at    timestamptz not null default now()
+);
+create index if not exists shop_return_photos_return_idx on public.shop_return_photos (return_id);
+
+drop trigger if exists shop_returns_updated_at on public.shop_returns;
+create trigger shop_returns_updated_at before update on public.shop_returns for each row execute function public.shop_touch_updated_at();
+
+-- Reviews: linked to the order they came from (verified buyers only), with optional photos
+-- and the one-time reward coupon for photo reviews.
+alter table public.shop_reviews add column if not exists order_id uuid references public.shop_orders (id) on delete set null;
+alter table public.shop_reviews add column if not exists photo_paths text[] not null default '{}';
+alter table public.shop_reviews add column if not exists photo_urls text[] not null default '{}';
+alter table public.shop_reviews add column if not exists reward_coupon text;
+alter table public.shop_reviews add column if not exists rewarded_at timestamptz;
+create unique index if not exists shop_reviews_one_per_order on public.shop_reviews (product_id, order_id) where order_id is not null;
+
+-- Re-order and occasion reminders (opt-in; every email carries an unsubscribe link).
+create table if not exists public.shop_reminder_subscribers (
+  id               uuid primary key default gen_random_uuid(),
+  email            text not null,
+  name             text,
+  customer_id      uuid references public.shop_customers (id) on delete set null,
+  -- Random, only good for unsubscribing; kept as-is so every past email's link keeps working.
+  unsubscribe_token text not null unique,
+  source           text,
+  subscribed_at    timestamptz not null default now(),
+  unsubscribed_at  timestamptz,
+  last_sent_at     timestamptz
+);
+create unique index if not exists shop_reminder_subscribers_email_idx on public.shop_reminder_subscribers (lower(email));
+
+create table if not exists public.shop_reminder_campaigns (
+  id            uuid primary key default gen_random_uuid(),
+  name          text not null check (char_length(name) between 1 and 120),
+  subject       text not null check (char_length(subject) between 1 and 150),
+  message       text not null check (char_length(message) between 1 and 2000),
+  occasion_date date not null,
+  days_before   integer not null default 7 check (days_before between 0 and 60),
+  coupon_code   text,
+  link_path     text not null default '/' check (link_path ~ '^/[A-Za-z0-9/_?=&.-]*$'),
+  status        text not null default 'draft' check (status in ('draft', 'scheduled', 'sending', 'sent', 'cancelled')),
+  sent_count    integer not null default 0,
+  sent_at       timestamptz,
+  created_at    timestamptz not null default now(),
+  updated_at    timestamptz not null default now()
+);
+create index if not exists shop_reminder_campaigns_due_idx on public.shop_reminder_campaigns (occasion_date) where status in ('scheduled', 'sending');
+drop trigger if exists shop_reminder_campaigns_updated_at on public.shop_reminder_campaigns;
+create trigger shop_reminder_campaigns_updated_at before update on public.shop_reminder_campaigns for each row execute function public.shop_touch_updated_at();
+
+create table if not exists public.shop_reminder_sends (
+  campaign_id    uuid not null references public.shop_reminder_campaigns (id) on delete cascade,
+  subscriber_id  uuid not null references public.shop_reminder_subscribers (id) on delete cascade,
+  sent_at        timestamptz not null default now(),
+  primary key (campaign_id, subscriber_id)
+);
+
+do $$
+declare t text;
+begin
+  foreach t in array array['shop_returns', 'shop_return_items', 'shop_return_photos', 'shop_reminder_subscribers', 'shop_reminder_campaigns', 'shop_reminder_sends'] loop
+    execute format('alter table public.%I enable row level security', t);
+  end loop;
+end $$;
+
+-- Create a return/replacement request atomically. Locks the order so two requests can't
+-- claim the same units; checks the order is delivered and each quantity is still free.
+-- p_items: [{"order_item_id": uuid, "quantity": int}]. Returns {"id", "return_number"}.
+-- The return window and the personalised-item rule are checked by the server before this.
+create or replace function public.shop_request_return(p_order_id uuid, p_return jsonb, p_items jsonb)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_order  record;
+  v_item   jsonb;
+  v_qty    integer;
+  v_bought integer;
+  v_taken  integer;
+  v_id     uuid;
+  v_number text := p_return->>'return_number';
+begin
+  select * into v_order from shop_orders where id = p_order_id for update;
+  if not found then raise exception 'SHOP_RETURN_ORDER'; end if;
+  if v_order.status::text <> 'delivered' then raise exception 'SHOP_RETURN_NOT_DELIVERED'; end if;
+  if jsonb_typeof(p_items) <> 'array' or jsonb_array_length(p_items) = 0 then raise exception 'SHOP_RETURN_ITEMS'; end if;
+  if coalesce(p_return->>'type', '') not in ('return', 'replacement') then raise exception 'SHOP_RETURN_TYPE'; end if;
+
+  for v_item in select value from jsonb_array_elements(p_items) loop
+    v_qty := (v_item->>'quantity')::integer;
+    select quantity into v_bought from shop_order_items where id = (v_item->>'order_item_id')::uuid and order_id = p_order_id;
+    if not found or v_qty is null or v_qty < 1 then raise exception 'SHOP_RETURN_ITEMS'; end if;
+    select coalesce(sum(ri.quantity), 0) into v_taken
+      from shop_return_items ri join shop_returns r on r.id = ri.return_id
+     where ri.order_item_id = (v_item->>'order_item_id')::uuid and r.status <> 'rejected';
+    if v_taken + v_qty > v_bought then raise exception 'SHOP_RETURN_QUANTITY'; end if;
+  end loop;
+
+  insert into shop_returns (return_number, order_id, customer_id, type, reason, details)
+  values (v_number, p_order_id, v_order.customer_id, p_return->>'type', p_return->>'reason', nullif(p_return->>'details', ''))
+  returning id into v_id;
+  insert into shop_return_items (return_id, order_item_id, quantity)
+  select v_id, (value->>'order_item_id')::uuid, (value->>'quantity')::integer from jsonb_array_elements(p_items);
+  return jsonb_build_object('id', v_id, 'return_number', v_number);
+end $$;
+
+-- Stock for a return: 'restock' puts the returned units back on sale, 'replace' takes the
+-- replacement units out. Each happens at most once per return; untracked variants are skipped.
+create or replace function public.shop_return_stock(p_return_id uuid, p_action text, p_admin_id uuid default null)
+returns boolean
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_ret   record;
+  v_item  record;
+  v_stock integer;
+  v_delta integer;
+begin
+  if p_action not in ('restock', 'replace') then raise exception 'SHOP_RETURN_ACTION'; end if;
+  select r.*, o.order_number into v_ret from shop_returns r join shop_orders o on o.id = r.order_id where r.id = p_return_id for update of r;
+  if not found then return false; end if;
+  if p_action = 'restock' and v_ret.restocked_at is not null then return false; end if;
+  if p_action = 'replace' and v_ret.replacement_sent_at is not null then return false; end if;
+
+  for v_item in
+    select oi.variant_id, ri.quantity from shop_return_items ri join shop_order_items oi on oi.id = ri.order_item_id
+     where ri.return_id = p_return_id and oi.variant_id is not null order by oi.variant_id
+  loop
+    v_delta := case when p_action = 'restock' then v_item.quantity else -v_item.quantity end;
+    update shop_variants set stock = greatest(stock + v_delta, 0) where id = v_item.variant_id and track_inventory returning stock into v_stock;
+    if found then
+      insert into shop_inventory_movements (variant_id, delta, stock_after, reason, order_id, admin_id, note)
+      values (v_item.variant_id, v_delta, v_stock, case when p_action = 'restock' then 'return' else 'replacement' end, v_ret.order_id, p_admin_id, v_ret.return_number);
+    end if;
+  end loop;
+
+  if p_action = 'restock' then update shop_returns set restocked_at = now() where id = p_return_id;
+  else update shop_returns set replacement_sent_at = now() where id = p_return_id; end if;
+  return true;
+end $$;
+
+-- ── Phase 5: loyalty and marketing — safe to re-run ────────────────────────
+-- Order fields: gift options, loyalty points used/earned/given back, referral discount.
+alter table public.shop_orders add column if not exists gift_message text;
+alter table public.shop_orders add column if not exists gift_wrap boolean not null default false;
+alter table public.shop_orders add column if not exists gift_wrap_fee numeric(12, 2) not null default 0;
+alter table public.shop_orders add column if not exists hide_prices boolean not null default false;
+alter table public.shop_orders add column if not exists loyalty_points_redeemed integer not null default 0;
+alter table public.shop_orders add column if not exists loyalty_discount numeric(12, 2) not null default 0;
+alter table public.shop_orders add column if not exists loyalty_points_earned integer not null default 0;
+alter table public.shop_orders add column if not exists loyalty_points_restored integer not null default 0;
+alter table public.shop_orders add column if not exists loyalty_points_reversed integer not null default 0;
+alter table public.shop_orders add column if not exists loyalty_settled_fraction numeric(6, 4) not null default 0;
+alter table public.shop_orders add column if not exists referral_code text;
+alter table public.shop_orders add column if not exists referral_discount numeric(12, 2) not null default 0;
+do $$ begin
+  alter table public.shop_orders add constraint shop_orders_gift_message_len check (gift_message is null or char_length(gift_message) <= 500);
+exception when duplicate_object then null; end $$;
+do $$ begin
+  alter table public.shop_orders add constraint shop_orders_loyalty_nonneg check (loyalty_points_redeemed >= 0 and loyalty_points_earned >= 0 and loyalty_discount >= 0 and gift_wrap_fee >= 0 and referral_discount >= 0);
+exception when duplicate_object then null; end $$;
+
+-- Loyalty points ledger: one row per change; the balance is the sum. Earned rows carry an
+-- expiry; points are used oldest first (see shop_loyalty_expire).
+create table if not exists public.shop_loyalty_ledger (
+  id           uuid primary key default gen_random_uuid(),
+  customer_id  uuid not null references public.shop_customers (id) on delete cascade,
+  order_id     uuid references public.shop_orders (id) on delete set null,
+  kind         text not null check (kind in ('earn', 'redeem', 'restore', 'reverse', 'expire', 'adjust')),
+  points       integer not null check (points <> 0),
+  expires_at   timestamptz,
+  note         text check (char_length(note) <= 300),
+  admin_id     uuid,
+  created_at   timestamptz not null default now()
+);
+create index if not exists shop_loyalty_ledger_customer_idx on public.shop_loyalty_ledger (customer_id, created_at desc);
+create unique index if not exists shop_loyalty_one_earn_per_order on public.shop_loyalty_ledger (order_id) where kind = 'earn';
+create unique index if not exists shop_loyalty_one_redeem_per_order on public.shop_loyalty_ledger (order_id) where kind = 'redeem';
+
+-- Referral programme: one code per customer; one referral per friend (by email and by phone).
+create table if not exists public.shop_referral_codes (
+  customer_id  uuid primary key references public.shop_customers (id) on delete cascade,
+  code         text not null unique check (code ~ '^[A-Z0-9]{6,12}$'),
+  is_active    boolean not null default true,
+  created_at   timestamptz not null default now()
+);
+
+create table if not exists public.shop_referrals (
+  id                  uuid primary key default gen_random_uuid(),
+  referrer_id         uuid not null references public.shop_customers (id) on delete cascade,
+  code                text not null,
+  order_id            uuid not null unique references public.shop_orders (id) on delete cascade,
+  friend_customer_id  uuid references public.shop_customers (id) on delete set null,
+  friend_email        text not null,
+  friend_key          text not null,
+  friend_phone        text,
+  friend_discount     numeric(12, 2) not null default 0,
+  status              text not null default 'pending' check (status in ('pending', 'rewarded', 'void')),
+  reward_amount       numeric(12, 2),
+  reward_coupon       text,
+  rewarded_at         timestamptz,
+  voided_at           timestamptz,
+  void_reason         text check (char_length(void_reason) <= 200),
+  created_at          timestamptz not null default now(),
+  updated_at          timestamptz not null default now()
+);
+create index if not exists shop_referrals_referrer_idx on public.shop_referrals (referrer_id, created_at desc);
+create index if not exists shop_referrals_pending_idx on public.shop_referrals (status) where status = 'pending';
+create unique index if not exists shop_referrals_one_per_friend on public.shop_referrals (friend_key) where status <> 'void';
+create unique index if not exists shop_referrals_one_per_phone on public.shop_referrals (friend_phone) where status <> 'void' and friend_phone is not null;
+drop trigger if exists shop_referrals_updated_at on public.shop_referrals;
+create trigger shop_referrals_updated_at before update on public.shop_referrals for each row execute function public.shop_touch_updated_at();
+
+-- Festival campaigns: banners, a coupon and a collection that go live and end with the campaign.
+create table if not exists public.shop_campaigns (
+  id             uuid primary key default gen_random_uuid(),
+  name           text not null check (char_length(name) between 1 and 120),
+  slug           text not null unique check (slug ~ '^[a-z0-9][a-z0-9-]{0,79}$'),
+  preset         text,
+  theme          text not null default 'accent' check (theme in ('dark', 'light', 'accent')),
+  headline       text check (char_length(headline) <= 150),
+  description    text check (char_length(description) <= 600),
+  starts_at      timestamptz,
+  ends_at        timestamptz,
+  is_enabled     boolean not null default false,
+  coupon_id      uuid references public.shop_coupons (id) on delete set null,
+  collection_id  uuid references public.shop_collections (id) on delete set null,
+  created_at     timestamptz not null default now(),
+  updated_at     timestamptz not null default now(),
+  constraint shop_campaigns_dates check (starts_at is null or ends_at is null or ends_at > starts_at)
+);
+create index if not exists shop_campaigns_window_idx on public.shop_campaigns (starts_at, ends_at) where is_enabled;
+drop trigger if exists shop_campaigns_updated_at on public.shop_campaigns;
+create trigger shop_campaigns_updated_at before update on public.shop_campaigns for each row execute function public.shop_touch_updated_at();
+alter table public.shop_banners add column if not exists campaign_id uuid references public.shop_campaigns (id) on delete set null;
+create index if not exists shop_banners_campaign_idx on public.shop_banners (campaign_id) where campaign_id is not null;
+
+-- "Shop the look": Instagram photos (stored in shop-media) linked to products.
+create table if not exists public.shop_looks (
+  id             uuid primary key default gen_random_uuid(),
+  image_url      text not null check (image_url ~ '^https://'),
+  image_path     text,
+  caption        text check (char_length(caption) <= 300),
+  instagram_url  text check (instagram_url is null or instagram_url ~ '^https://www\.instagram\.com/(p|reel|tv)/[A-Za-z0-9_-]+/$'),
+  product_ids    uuid[] not null default '{}',
+  sort_order     integer not null default 100,
+  is_active      boolean not null default true,
+  created_at     timestamptz not null default now()
+);
+
+do $$
+declare t text;
+begin
+  foreach t in array array['shop_loyalty_ledger', 'shop_referral_codes', 'shop_referrals', 'shop_campaigns', 'shop_looks'] loop
+    execute format('alter table public.%I enable row level security', t);
+  end loop;
+end $$;
+
+-- Expire points that are past their date. Points are used oldest first, so whatever has left
+-- the balance (redeemed, reversed, expired) counts against the oldest lots. One customer, or
+-- everyone (cron) when p_customer is null. Returns the points expired.
+create or replace function public.shop_loyalty_expire(p_customer uuid default null)
+returns integer
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  c     uuid;
+  due   integer;
+  total integer := 0;
+begin
+  for c in
+    select l.customer_id from shop_loyalty_ledger l
+     where (p_customer is null or l.customer_id = p_customer)
+     group by l.customer_id
+    having coalesce(sum(l.points) filter (where l.points > 0 and l.expires_at is not null and l.expires_at <= now()), 0)
+         > coalesce(-sum(l.points) filter (where l.points < 0), 0)
+  loop
+    perform 1 from shop_customers where id = c for update;
+    select coalesce(sum(points) filter (where points > 0 and expires_at is not null and expires_at <= now()), 0)
+         - coalesce(-sum(points) filter (where points < 0), 0)
+      into due from shop_loyalty_ledger where customer_id = c;
+    if due > 0 then
+      insert into shop_loyalty_ledger (customer_id, kind, points, note) values (c, 'expire', -due, 'Points expired');
+      total := total + due;
+    end if;
+  end loop;
+  return total;
+end $$;
+
+-- Current balance (after expiring anything that is due).
+create or replace function public.shop_loyalty_balance(p_customer uuid)
+returns integer
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  perform shop_loyalty_expire(p_customer);
+  return coalesce((select sum(points) from shop_loyalty_ledger where customer_id = p_customer), 0);
+end $$;
+
+-- Refunds and cancellations: give back points spent on the order and take back points earned
+-- on it, in proportion to the share refunded (0–1). Only ever moves forward, so calling it
+-- again with the same or a smaller share changes nothing.
+create or replace function public.shop_loyalty_settle(p_order_id uuid, p_fraction numeric)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  o         record;
+  f         numeric;
+  v_restore integer;
+  v_reverse integer;
+  v_expiry  timestamptz;
+begin
+  select id, customer_id, order_number, loyalty_points_redeemed, loyalty_points_earned, loyalty_points_restored,
+         loyalty_points_reversed, loyalty_settled_fraction
+    into o from shop_orders where id = p_order_id for update;
+  if not found then return null; end if;
+  f := greatest(o.loyalty_settled_fraction, least(greatest(coalesce(p_fraction, 0), 0), 1));
+  v_restore := greatest(0, round(o.loyalty_points_redeemed * f)::integer - o.loyalty_points_restored);
+  v_reverse := greatest(0, round(o.loyalty_points_earned * f)::integer - o.loyalty_points_reversed);
+  if o.customer_id is not null then
+    if v_restore > 0 then
+      -- Given-back points expire with the customer's newest earned points (never sooner than a
+      -- month); when earned points don't expire, neither do these.
+      select max(expires_at) into v_expiry
+        from shop_loyalty_ledger where customer_id = o.customer_id and kind = 'earn' and expires_at is not null;
+      if v_expiry is not null then v_expiry := greatest(v_expiry, now() + interval '30 days'); end if;
+      insert into shop_loyalty_ledger (customer_id, order_id, kind, points, expires_at, note)
+      values (o.customer_id, o.id, 'restore', v_restore, v_expiry, 'Points given back: ' || o.order_number);
+    end if;
+    if v_reverse > 0 then
+      insert into shop_loyalty_ledger (customer_id, order_id, kind, points, note)
+      values (o.customer_id, o.id, 'reverse', -v_reverse, 'Points taken back (refund): ' || o.order_number);
+    end if;
+  else
+    v_restore := 0; v_reverse := 0;
+  end if;
+  update shop_orders
+     set loyalty_settled_fraction = f,
+         loyalty_points_restored = loyalty_points_restored + v_restore,
+         loyalty_points_reversed = loyalty_points_reversed + v_reverse
+   where id = p_order_id;
+  return jsonb_build_object('restored', v_restore, 'reversed', v_reverse, 'fraction', f);
+end $$;
+
+-- Points for a delivered order (once per order; signed-in customers only). An order that was
+-- already partly refunded keeps only the points for what was kept.
+create or replace function public.shop_loyalty_earn(p_order_id uuid, p_points integer, p_expires_at timestamptz)
+returns integer
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  o record;
+begin
+  select id, customer_id, order_number, status, loyalty_points_earned, loyalty_settled_fraction
+    into o from shop_orders where id = p_order_id for update;
+  if not found or o.customer_id is null or o.loyalty_points_earned > 0 or coalesce(p_points, 0) <= 0
+     or o.status in ('cancelled', 'refunded') then
+    return 0;
+  end if;
+  insert into shop_loyalty_ledger (customer_id, order_id, kind, points, expires_at, note)
+  values (o.customer_id, o.id, 'earn', p_points, p_expires_at, 'Points for order ' || o.order_number);
+  update shop_orders set loyalty_points_earned = p_points where id = p_order_id;
+  if o.loyalty_settled_fraction > 0 then
+    perform shop_loyalty_settle(p_order_id, o.loyalty_settled_fraction);
+  end if;
+  return p_points;
+end $$;
+
+-- Admin correction (+/- points). The balance can't go below zero.
+create or replace function public.shop_loyalty_adjust(p_customer uuid, p_points integer, p_note text, p_admin_id uuid)
+returns integer
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  bal integer;
+begin
+  if coalesce(p_points, 0) = 0 then raise exception 'SHOP_POINTS_INVALID'; end if;
+  perform 1 from shop_customers where id = p_customer for update;
+  if not found then raise exception 'SHOP_POINTS_INVALID'; end if;
+  bal := shop_loyalty_balance(p_customer);
+  if bal + p_points < 0 then raise exception 'SHOP_POINTS_NEGATIVE:%', bal; end if;
+  insert into shop_loyalty_ledger (customer_id, kind, points, note, admin_id)
+  values (p_customer, 'adjust', p_points, left(coalesce(nullif(trim(p_note), ''), 'Adjusted by the team'), 300), p_admin_id);
+  return bal + p_points;
+end $$;
+
+-- ── Phase 6: admin and print-farm workflow — safe to re-run ────────────────
+-- Production role: sees the production queue, job sheets and filament only.
+do $$ begin
+  alter table public.shop_admins drop constraint if exists shop_admins_role_check;
+  alter table public.shop_admins add constraint shop_admins_role_check check (role in ('owner', 'manager', 'staff', 'production'));
+end $$;
+
+-- Printers on the farm (assigned per order item on the production board).
+create table if not exists public.shop_printers (
+  id          uuid primary key default gen_random_uuid(),
+  name        text not null check (char_length(name) between 1 and 60),
+  model       text check (model is null or char_length(model) <= 80),
+  is_active   boolean not null default true,
+  sort_order  integer not null default 100,
+  created_at  timestamptz not null default now()
+);
+create unique index if not exists shop_printers_name_key on public.shop_printers (lower(name));
+
+-- Filament spools and every change to their weight.
+create table if not exists public.shop_filament_spools (
+  id                 uuid primary key default gen_random_uuid(),
+  material           text not null check (char_length(material) between 1 and 40),
+  colour             text not null check (char_length(colour) between 1 and 40),
+  brand              text check (brand is null or char_length(brand) <= 60),
+  weight_total_g     numeric(10, 1) not null default 1000 check (weight_total_g > 0),
+  weight_left_g      numeric(10, 1) not null check (weight_left_g >= 0),
+  cost               numeric(12, 2) check (cost is null or cost >= 0),
+  low_threshold_g    numeric(10, 1) not null default 150 check (low_threshold_g >= 0),
+  low_alert_sent_at  timestamptz,
+  is_active          boolean not null default true,
+  notes              text check (notes is null or char_length(notes) <= 300),
+  created_at         timestamptz not null default now(),
+  updated_at         timestamptz not null default now()
+);
+create index if not exists shop_filament_spools_mc_idx on public.shop_filament_spools (lower(material), lower(colour));
+create table if not exists public.shop_filament_movements (
+  id              uuid primary key default gen_random_uuid(),
+  spool_id        uuid not null references public.shop_filament_spools (id) on delete cascade,
+  order_id        uuid references public.shop_orders (id) on delete set null,
+  order_item_id   uuid,
+  delta_g         numeric(10, 1) not null,
+  weight_after_g  numeric(10, 1) not null,
+  reason          text not null,
+  actor           text not null default 'system',
+  created_at      timestamptz not null default now()
+);
+create index if not exists shop_filament_movements_spool_idx on public.shop_filament_movements (spool_id, created_at desc);
+do $$ begin
+  if not exists (select 1 from pg_trigger where tgname = 'shop_filament_spools_updated') then
+    create trigger shop_filament_spools_updated before update on public.shop_filament_spools for each row execute function public.shop_touch_updated_at();
+  end if;
+end $$;
+
+-- What each variant is printed in, and how many grams one unit takes.
+alter table public.shop_variants add column if not exists filament_material text;
+alter table public.shop_variants add column if not exists filament_colour text;
+alter table public.shop_variants add column if not exists filament_grams numeric(10, 1);
+do $$ begin
+  alter table public.shop_variants add constraint shop_variants_filament_chk check (
+    (filament_material is null or char_length(filament_material) <= 40) and (filament_colour is null or char_length(filament_colour) <= 40)
+    and (filament_grams is null or (filament_grams >= 0 and filament_grams <= 100000)));
+exception when duplicate_object then null; end $$;
+
+-- Production board: stage, priority and due date per order; printer and spool per item.
+alter table public.shop_orders add column if not exists production_stage text;
+alter table public.shop_orders add column if not exists production_priority text not null default 'normal';
+alter table public.shop_orders add column if not exists production_due_on date;
+alter table public.shop_orders add column if not exists production_stage_at timestamptz;
+do $$ begin
+  alter table public.shop_orders add constraint shop_orders_production_chk check (
+    (production_stage is null or production_stage in ('to_print', 'printing', 'finishing', 'qc', 'packed'))
+    and production_priority in ('normal', 'high', 'urgent'));
+exception when duplicate_object then null; end $$;
+alter table public.shop_order_items add column if not exists printer_id uuid references public.shop_printers (id) on delete set null;
+alter table public.shop_order_items add column if not exists spool_id uuid references public.shop_filament_spools (id) on delete set null;
+alter table public.shop_order_items add column if not exists filament_deducted_g numeric(10, 1);
+
+-- Courier labels and pickups (Shiprocket / Delhivery).
+alter table public.shop_shipments add column if not exists label_path text;
+alter table public.shop_shipments add column if not exists pickup_ref text;
+alter table public.shop_shipments add column if not exists pickup_on date;
+-- Claim while a courier booking is in flight, so a double click can't book two parcels.
+alter table public.shop_orders add column if not exists shipment_booking_at timestamptz;
+
+-- Custom wording for customer emails and WhatsApp/SMS messages (built-in text is the fallback).
+create table if not exists public.shop_message_templates (
+  key            text not null check (key ~ '^[a-z][a-z0-9_]{1,60}$'),
+  channel        text not null check (channel in ('email', 'whatsapp', 'sms')),
+  subject        text check (subject is null or char_length(subject) <= 200),
+  body           text not null check (char_length(body) between 1 and 4000),
+  template_name  text check (template_name is null or template_name ~ '^[A-Za-z0-9_.-]{1,100}$'),
+  is_enabled     boolean not null default true,
+  updated_by     text,
+  updated_at     timestamptz not null default now(),
+  primary key (key, channel)
+);
+
+-- First-party analytics events: no personal data (random per-tab session id, product id, a
+-- cleaned search phrase). Only recorded after the visitor accepts analytics cookies.
+create table if not exists public.shop_events (
+  id          bigint generated always as identity primary key,
+  name        text not null check (name in ('product_view', 'add_to_cart', 'checkout_start', 'order', 'search')),
+  session_id  text not null check (session_id ~ '^[A-Za-z0-9_-]{8,40}$'),
+  product_id  uuid,
+  query       text check (query is null or char_length(query) <= 80),
+  results     integer check (results is null or results >= 0),
+  created_at  timestamptz not null default now()
+);
+create index if not exists shop_events_time_idx on public.shop_events (created_at);
+create index if not exists shop_events_name_time_idx on public.shop_events (name, created_at);
+
+do $$
+declare t text;
+begin
+  foreach t in array array['shop_printers', 'shop_filament_spools', 'shop_filament_movements', 'shop_message_templates', 'shop_events'] loop
+    execute format('alter table public.%I enable row level security', t);
+  end loop;
+end $$;
+
+-- Takes the filament for an order's items off their spools when printing starts. Once per item
+-- (filament_deducted_g is set), under a lock on each spool; a spool never goes below zero.
+-- Returns {"grams": total, "low": [spools that just crossed their low-stock threshold]}.
+create or replace function public.shop_filament_deduct(p_order_id uuid, p_actor text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  it record;
+  sp shop_filament_spools;
+  grams numeric;
+  total numeric := 0;
+  low jsonb := '[]'::jsonb;
+begin
+  perform 1 from shop_orders where id = p_order_id for update;
+  if not found then return jsonb_build_object('grams', 0, 'low', low); end if;
+  for it in
+    select i.id, i.spool_id, i.quantity, coalesce(v.filament_grams, 0) as per_unit
+      from shop_order_items i left join shop_variants v on v.id = i.variant_id
+     where i.order_id = p_order_id and i.spool_id is not null and i.filament_deducted_g is null
+  loop
+    grams := round(it.per_unit * it.quantity, 1);
+    if grams <= 0 then continue; end if;
+    select * into sp from shop_filament_spools where id = it.spool_id for update;
+    if not found then continue; end if;
+    update shop_filament_spools set weight_left_g = greatest(0, weight_left_g - grams) where id = sp.id
+      returning * into sp;
+    insert into shop_filament_movements (spool_id, order_id, order_item_id, delta_g, weight_after_g, reason, actor)
+    values (sp.id, p_order_id, it.id, -grams, sp.weight_left_g, 'Printing started', coalesce(p_actor, 'system'));
+    update shop_order_items set filament_deducted_g = grams where id = it.id;
+    total := total + grams;
+    if sp.weight_left_g <= sp.low_threshold_g and sp.low_alert_sent_at is null then
+      update shop_filament_spools set low_alert_sent_at = now() where id = sp.id;
+      low := low || jsonb_build_object('id', sp.id, 'material', sp.material, 'colour', sp.colour, 'left', sp.weight_left_g);
+    end if;
+  end loop;
+  return jsonb_build_object('grams', total, 'low', low);
+end $$;
+
+-- Manual spool correction (+ new reel, − waste). Never below zero; clears the low alert once refilled.
+create or replace function public.shop_filament_adjust(p_spool uuid, p_delta numeric, p_reason text, p_actor text)
+returns numeric
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  sp shop_filament_spools;
+begin
+  if coalesce(p_delta, 0) = 0 then raise exception 'SHOP_FILAMENT_INVALID'; end if;
+  select * into sp from shop_filament_spools where id = p_spool for update;
+  if not found then raise exception 'SHOP_FILAMENT_INVALID'; end if;
+  if sp.weight_left_g + p_delta < 0 then raise exception 'SHOP_FILAMENT_NEGATIVE:%', sp.weight_left_g; end if;
+  update shop_filament_spools
+     set weight_left_g = weight_left_g + p_delta,
+         low_alert_sent_at = case when weight_left_g + p_delta > low_threshold_g then null else low_alert_sent_at end
+   where id = p_spool returning * into sp;
+  insert into shop_filament_movements (spool_id, delta_g, weight_after_g, reason, actor)
+  values (p_spool, p_delta, sp.weight_left_g, left(coalesce(nullif(trim(p_reason), ''), 'Adjusted'), 200), coalesce(p_actor, 'system'));
+  return sp.weight_left_g;
+end $$;
+
+-- Analytics for the admin page, for orders and events in [p_from, p_to).
+create or replace function public.shop_analytics(p_from timestamptz, p_to timestamptz)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  with ev as (
+    select * from shop_events where created_at >= p_from and created_at < p_to
+  ),
+  placed as (
+    select o.* from shop_orders o
+     where o.created_at >= p_from and o.created_at < p_to
+       and o.status <> 'pending_payment'
+       and not (o.status = 'cancelled' and o.payment_method <> 'cod' and o.paid_at is null)
+  ),
+  shipped_cod as (
+    select o.id, left(o.shipping_address->>'pincode', 3) as prefix, coalesce(o.shipping_address->>'state', '—') as state,
+           (o.status in ('cancelled', 'refunded') or exists (select 1 from shop_shipments s where s.order_id = o.id and s.status = 'returned')) as refused
+      from shop_orders o
+     where o.created_at >= p_from and o.created_at < p_to and o.payment_method in ('cod', 'cod_advance')
+       and exists (select 1 from shop_order_events e where e.order_id = o.id and e.status = 'shipped')
+  ),
+  sold as (
+    select i.quantity, v.options from shop_order_items i join placed o on o.id = i.order_id left join shop_variants v on v.id = i.variant_id
+  ),
+  p2d as (
+    select extract(epoch from (s.at - p.at)) / 3600.0 as hours
+      from (select order_id, min(created_at) as at from shop_order_events where status = 'printing' group by order_id) p
+      join (select order_id, min(created_at) as at from shop_order_events where status = 'shipped' group by order_id) s on s.order_id = p.order_id
+     where s.at >= p_from and s.at < p_to and s.at > p.at
+  )
+  select jsonb_build_object(
+    'funnel', jsonb_build_object(
+      'product_view', (select count(distinct session_id) from ev where name = 'product_view'),
+      'add_to_cart', (select count(distinct session_id) from ev where name = 'add_to_cart'),
+      'checkout_start', (select count(distinct session_id) from ev where name = 'checkout_start'),
+      'order', (select count(distinct session_id) from ev where name = 'order')),
+    'orders', (select count(*) from placed),
+    'payment_mix', coalesce((select jsonb_agg(jsonb_build_object('method', payment_method, 'orders', n) order by n desc)
+                               from (select payment_method, count(*) n from placed group by 1) x), '[]'::jsonb),
+    'top_searches', coalesce((select jsonb_agg(jsonb_build_object('query', query, 'count', n, 'results', r) order by n desc)
+                                from (select query, count(*) n, round(avg(results)) r from ev where name = 'search' and query is not null
+                                       group by query order by n desc limit 15) x), '[]'::jsonb),
+    'no_results', coalesce((select jsonb_agg(jsonb_build_object('query', query, 'count', n) order by n desc)
+                              from (select query, count(*) n from ev where name = 'search' and results = 0 and query is not null
+                                     group by query order by n desc limit 15) x), '[]'::jsonb),
+    'cod_by_prefix', coalesce((select jsonb_agg(jsonb_build_object('key', prefix, 'shipped', n, 'refused', r) order by n desc)
+                                 from (select prefix, count(*) n, count(*) filter (where refused) r from shipped_cod group by prefix order by count(*) desc limit 20) x), '[]'::jsonb),
+    'cod_by_state', coalesce((select jsonb_agg(jsonb_build_object('key', state, 'shipped', n, 'refused', r) order by n desc)
+                                from (select state, count(*) n, count(*) filter (where refused) r from shipped_cod group by state order by count(*) desc limit 20) x), '[]'::jsonb),
+    'colours', coalesce((select jsonb_agg(jsonb_build_object('value', c, 'units', n) order by n desc)
+                           from (select coalesce(options->>'Color', options->>'Colour', options->>'color', options->>'colour') c, sum(quantity) n
+                                   from sold group by 1 having coalesce(options->>'Color', options->>'Colour', options->>'color', options->>'colour') is not null
+                                   order by 2 desc limit 10) x), '[]'::jsonb),
+    'sizes', coalesce((select jsonb_agg(jsonb_build_object('value', z, 'units', n) order by n desc)
+                         from (select coalesce(options->>'Size', options->>'size') z, sum(quantity) n
+                                 from sold group by 1 having coalesce(options->>'Size', options->>'size') is not null
+                                 order by 2 desc limit 10) x), '[]'::jsonb),
+    'print_to_dispatch', jsonb_build_object('orders', (select count(*) from p2d), 'avg_hours', (select round(avg(hours)::numeric, 1) from p2d))
+  );
+$$;
+
+-- Events are kept for a limited time (cron).
+create or replace function public.shop_events_prune(p_days integer)
+returns integer
+language sql
+security definer
+set search_path = public
+as $$
+  with d as (delete from shop_events where created_at < now() - make_interval(days => greatest(p_days, 30)) returning 1)
+  select count(*)::integer from d;
+$$;
+
+-- ── Phase 7: trust and support — safe to re-run ─────────────────────────────
+-- Product FAQ: questions for one product, or for every product in a category (and its sub-categories).
+create table if not exists public.shop_faqs (
+  id           uuid primary key default gen_random_uuid(),
+  product_id   uuid references public.shop_products (id) on delete cascade,
+  category_id  uuid references public.shop_categories (id) on delete cascade,
+  topic        text check (topic is null or topic in ('print_time', 'durability', 'outdoor', 'care', 'other')),
+  question     text not null check (char_length(question) between 3 and 200),
+  answer       text not null check (char_length(answer) between 1 and 2000),
+  sort_order   integer not null default 100,
+  is_active    boolean not null default true,
+  created_at   timestamptz not null default now(),
+  updated_at   timestamptz not null default now(),
+  constraint shop_faqs_one_scope check ((product_id is null) <> (category_id is null))
+);
+create index if not exists shop_faqs_product_idx on public.shop_faqs (product_id, sort_order) where product_id is not null;
+create index if not exists shop_faqs_category_idx on public.shop_faqs (category_id, sort_order) where category_id is not null;
+do $$ begin
+  if not exists (select 1 from pg_trigger where tgname = 'shop_faqs_touch') then
+    create trigger shop_faqs_touch before update on public.shop_faqs for each row execute function public.shop_touch_updated_at();
+  end if;
+end $$;
+alter table public.shop_faqs enable row level security;
+
+-- ── Phase 8: installable app and push notifications — safe to re-run ────────
+-- One row per device (push endpoint) per order it follows. The endpoint and keys come from the
+-- browser's push service; no personal data. Removed when the service says it's gone (404/410).
+create table if not exists public.shop_push_subscriptions (
+  id            uuid primary key default gen_random_uuid(),
+  endpoint      text not null check (endpoint ~ '^https://' and char_length(endpoint) <= 1000),
+  p256dh        text not null check (char_length(p256dh) between 20 and 200),
+  auth          text not null check (char_length(auth) between 8 and 100),
+  order_id      uuid not null references public.shop_orders (id) on delete cascade,
+  customer_id   uuid references public.shop_customers (id) on delete cascade,
+  created_at    timestamptz not null default now(),
+  last_sent_at  timestamptz,
+  failures      integer not null default 0,
+  unique (endpoint, order_id)
+);
+create index if not exists shop_push_subscriptions_order_idx on public.shop_push_subscriptions (order_id);
+alter table public.shop_push_subscriptions enable row level security;
+
+-- Google Merchant feed: barcode (GTIN-8/12/13/14) when a variant has one; most 3D prints don't.
+alter table public.shop_variants add column if not exists gtin text;
+do $$ begin
+  alter table public.shop_variants add constraint shop_variants_gtin_chk check (gtin is null or gtin ~ '^(\d{8}|\d{12,14})$');
+exception when duplicate_object then null; end $$;
 
 -- ── Lock down shop functions (keep this block LAST) ─────────────────────────
 -- Every shop_* function is server-only: the Next.js server calls them with the

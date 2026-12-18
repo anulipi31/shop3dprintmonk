@@ -1,4 +1,5 @@
 import "server-only";
+import { IN_PRODUCTION } from "@/shop/lib/order-status";
 import { db } from "../db";
 import { shopIntegrations } from "../env";
 import { addEvent, getOrderById, updateOrderStatus } from "../orders";
@@ -47,11 +48,13 @@ async function apply(row: ShipmentRow, r: TrackingResult) {
   if (!order || ["cancelled", "refunded"].includes(order.status)) return;
   const actor = "system:delhivery";
   try {
-    if (["in_transit", "out_for_delivery", "delivered"].includes(status) && ["payment_confirmed", "processing", "ready_for_shipment"].includes(order.status)) {
+    if (["in_transit", "out_for_delivery", "delivered"].includes(status) && IN_PRODUCTION.includes(order.status)) {
       await updateOrderStatus(order.id, "shipped", actor, `Picked up by Delhivery (AWB ${r.awb})`);
     }
     if (status === "out_for_delivery" && row.status !== "out_for_delivery") {
       await addEvent(order.id, { note: `Out for delivery${r.location ? ` — ${r.location}` : ""}`, actor });
+      const { notifyOrderUpdate } = await import("../order-updates");
+      await notifyOrderUpdate(order.id, "order_out_for_delivery");
     }
     if (status === "delivered") {
       const fresh = await getOrderById(order.id);

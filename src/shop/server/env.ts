@@ -25,8 +25,18 @@ export const shopEnv = {
     apiBase: (process.env.DELHIVERY_API_BASE || "https://track.delhivery.com").replace(/\/$/, ""),
     /** Shared secret Delhivery sends with scan-push webhooks (header or ?token=). */
     webhookSecret: process.env.DELHIVERY_WEBHOOK_SECRET ?? "",
+    /** Phase 6: warehouse (pickup location) name registered in Delhivery One — enables booking shipments and labels. */
+    pickupLocation: process.env.DELHIVERY_PICKUP_LOCATION ?? "",
+    /** Surface (default) or Express. */
+    shippingMode: process.env.DELHIVERY_SHIPPING_MODE === "Express" ? "Express" : "Surface",
   },
   cronSecret: process.env.CRON_SECRET ?? "",
+  /** Phase 8: Web Push (generate with `npx web-push generate-vapid-keys`). */
+  vapid: {
+    publicKey: (process.env.VAPID_PUBLIC_KEY ?? "").trim(),
+    privateKey: (process.env.VAPID_PRIVATE_KEY ?? "").trim(),
+    subject: (process.env.VAPID_SUBJECT ?? "").trim(),
+  },
 };
 
 /** Online (Razorpay) payments are switched on in settings and configured with keys. */
@@ -44,5 +54,13 @@ export const shopIntegrations = {
   },
   get shiprocket() {
     return Boolean(shopEnv.shiprocket.email && shopEnv.shiprocket.password);
+  },
+  /** Push notifications need both VAPID keys (the subject defaults to the store email). */
+  get push() {
+    return Boolean(shopEnv.vapid.publicKey && shopEnv.vapid.privateKey);
+  },
+  /** Booking Delhivery shipments and labels needs the token and a registered pickup location. */
+  get delhiveryShipments() {
+    return Boolean(shopEnv.delhivery.token && shopEnv.delhivery.pickupLocation);
   },
 };

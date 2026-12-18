@@ -1,6 +1,6 @@
 import { PageTitle } from "@/shop/components/admin/kit";
 import { TeamManager } from "@/shop/components/admin/Managers";
-import { requireAdminPage } from "@/shop/server/auth/admin";
+import { can, PERMISSIONS, requireAdminPage, ROLES } from "@/shop/server/auth/admin";
 import { db } from "@/shop/server/db";
 
 export const metadata = { title: "Team & roles" };
@@ -15,6 +15,21 @@ export default async function TeamAdmin() {
     <>
       <PageTitle title="Team & roles" subtitle="Admin accounts are separate from customer accounts. Sessions expire after 12 hours or 2 hours of inactivity." />
       <TeamManager rows={data ?? []} meId={me.id} />
+      <h2 className="mt-10 text-lg font-bold">What each role can do</h2>
+      <p className="mt-1 text-sm text-muted">Production accounts see the production queue, job sheets and filament only — no prices, and of the customer only the name and city.</p>
+      <div className="card mt-3 overflow-x-auto">
+        <table className="w-full min-w-[560px] text-sm">
+          <thead><tr className="text-left text-xs uppercase text-muted"><th className="p-3">Area</th>{ROLES.map((r) => <th key={r} className="p-3 text-center">{r}</th>)}</tr></thead>
+          <tbody>
+            {PERMISSIONS.map((p) => (
+              <tr key={p} className="border-t border-line">
+                <td className="p-3 font-medium">{p}</td>
+                {ROLES.map((r) => <td key={r} className="p-3 text-center">{can(r, p) ? <span aria-label="yes" className="font-bold text-success">✓</span> : <span aria-label="no" className="text-muted">—</span>}</td>)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
       <h2 className="mt-10 text-lg font-bold">Activity log</h2>
       <div className="card mt-3 overflow-x-auto">
         <table className="w-full min-w-[560px] text-sm">

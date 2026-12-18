@@ -4,7 +4,8 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState, useTransition, type ReactNode } from "react";
 import {
-  BarChart3, Boxes, FolderTree, Image as ImageIcon, Layers, LoaderCircle, LogOut, Menu, MessageSquare, Package, Percent, Settings, ShoppingCart, Users, UserCog, Warehouse, X,
+  Link2,
+  BarChart3, Boxes, FolderTree, Image as ImageIcon, Layers, BellRing, LoaderCircle, LogOut, Menu, MessageSquare, MessageSquareText, Package, Factory, Disc3, LineChart, CircleHelp, PartyPopper, Sparkles, Percent, RotateCcw, Settings, ShoppingCart, Users, UserCog, Warehouse, X,
 } from "lucide-react";
 import { shopHref } from "@/shop/config";
 import type { ActionResult } from "@/shop/server/admin/action";
@@ -12,14 +13,24 @@ import type { ActionResult } from "@/shop/server/admin/action";
 const NAV = [
   { href: "", label: "Dashboard", icon: BarChart3, perm: "dashboard" },
   { href: "/orders", label: "Orders", icon: ShoppingCart, perm: "orders" },
+  { href: "/production", label: "Production", icon: Factory, perm: "production" },
+  { href: "/filament", label: "Filament & printers", icon: Disc3, perm: "filament" },
+  { href: "/returns", label: "Returns", icon: RotateCcw, perm: "orders" },
   { href: "/products", label: "Products", icon: Package, perm: "products" },
   { href: "/categories", label: "Categories", icon: FolderTree, perm: "products" },
+  { href: "/faqs", label: "Product FAQs", icon: CircleHelp, perm: "products" },
   { href: "/inventory", label: "Inventory", icon: Warehouse, perm: "inventory" },
   { href: "/customers", label: "Customers", icon: Users, perm: "customers" },
+  { href: "/marketing", label: "Points & referrals", icon: Sparkles, perm: "customers" },
   { href: "/discounts", label: "Discounts", icon: Percent, perm: "discounts" },
   { href: "/bundles", label: "Bundles", icon: Layers, perm: "discounts" },
+  { href: "/campaigns", label: "Campaigns", icon: PartyPopper, perm: "discounts" },
+  { href: "/reminders", label: "Reminders", icon: BellRing, perm: "discounts" },
+  { href: "/pay-links", label: "Pay links", icon: Link2, perm: "quotes" },
   { href: "/content", label: "Homepage & content", icon: ImageIcon, perm: "content" },
   { href: "/reviews", label: "Reviews", icon: MessageSquare, perm: "reviews" },
+  { href: "/analytics", label: "Analytics", icon: LineChart, perm: "analytics" },
+  { href: "/messages", label: "Message templates", icon: MessageSquareText, perm: "templates" },
   { href: "/team", label: "Team & roles", icon: UserCog, perm: "team" },
   { href: "/settings", label: "Store settings", icon: Settings, perm: "settings" },
 ] as const;

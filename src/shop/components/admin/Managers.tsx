@@ -204,7 +204,7 @@ export function TeamManager({ rows, meId }: { rows: { id: string; email: string;
               {rows.map((m) => (
                 <tr key={m.id} className="border-t border-line">
                   <td className="p-3 font-semibold">{m.full_name}{m.id === meId && <span className="ml-1 text-xs text-muted">(you)</span>}<span className="block text-xs font-normal text-muted">{m.email}</span></td>
-                  <td className="p-3"><select aria-label="Role" className="input h-8 w-28 py-0 text-xs" defaultValue={m.role} onChange={(e) => a.run(() => updateAdminAction(m.id, { role: e.target.value, status: m.status }))}>{["owner", "manager", "staff"].map((r) => <option key={r}>{r}</option>)}</select></td>
+                  <td className="p-3"><select aria-label="Role" className="input h-8 w-28 py-0 text-xs" defaultValue={m.role} onChange={(e) => a.run(() => updateAdminAction(m.id, { role: e.target.value, status: m.status }))}>{["owner", "manager", "staff", "production"].map((r) => <option key={r}>{r}</option>)}</select></td>
                   <td className="p-3"><Badge tone={m.status === "active" ? "success" : "neutral"}>{m.status}</Badge></td>
                   <td className="p-3 text-muted">{m.last_login_at ? new Date(m.last_login_at).toLocaleString("en-IN") : "Never"}</td>
                   <td className="p-3 text-right whitespace-nowrap">
@@ -226,7 +226,7 @@ export function TeamManager({ rows, meId }: { rows: { id: string; email: string;
         <h2 className="font-bold">Invite a team member</h2>
         <F label="Name"><input className={inputCls} value={f.fullName} onChange={(e) => setF({ ...f, fullName: e.target.value })} required /></F>
         <F label="Email"><input type="email" className={inputCls} value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} required /></F>
-        <F label="Role"><select className={inputCls} value={f.role} onChange={(e) => setF({ ...f, role: e.target.value })}><option value="staff">Staff</option><option value="manager">Manager</option><option value="owner">Owner</option></select></F>
+        <F label="Role"><select className={inputCls} value={f.role} onChange={(e) => setF({ ...f, role: e.target.value })}><option value="production">Production (print farm)</option><option value="staff">Staff</option><option value="manager">Manager</option><option value="owner">Owner</option></select></F>
         <Btn type="submit" variant="accent" pending={a.pending}><Plus className="h-4 w-4" /> Send invite</Btn>
         <p className="text-xs text-muted">They receive an email link to set their own password.</p>
       </form>

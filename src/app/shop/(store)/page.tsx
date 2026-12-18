@@ -1,13 +1,18 @@
 import Image from "next/image";
 import Link from "next/link";
-import { ArrowRight, BadgePercent, Boxes, Gift, Paintbrush, ShieldCheck, Truck } from "lucide-react";
+import { Suspense } from "react";
+import { ArrowRight, BadgePercent, Boxes, Gift, Paintbrush, PartyPopper, ShieldCheck, Truck } from "lucide-react";
 import { shopHref } from "@/shop/config";
 import { HeroCarousel } from "@/shop/components/HeroCarousel";
 import { NewsletterForm } from "@/shop/components/NewsletterForm";
 import { ProductCard, ProductGrid } from "@/shop/components/ProductCard";
+import { ReferralWelcome } from "@/shop/components/ReferralWelcome";
+import { ShopTheLook } from "@/shop/components/ShopTheLook";
 import { ProductPlaceholder } from "@/shop/components/ui";
 import { shopMetadata } from "@/shop/seo";
 import { getBanners, getCategories, getCollections, listProducts } from "@/shop/server/catalog";
+import { getLiveCampaign } from "@/shop/server/campaigns";
+import { getLooks } from "@/shop/server/looks";
 import { getSettings } from "@/shop/server/settings";
 import type { ProductCardData } from "@/shop/lib/types";
 
@@ -24,20 +29,29 @@ const bannerHref = (u: string | null) => (!u ? shopHref("/products") : /^https?:
 export default async function ShopHome() {
   const settings = await getSettings();
   const h = settings.homepage;
-  const [banners, categories, collections, featured, bestsellers, newest] = await Promise.all([
+  const m = settings.marketing;
+  const [banners, categories, collections, featured, bestsellers, newest, campaign, looks] = await Promise.all([
     getBanners(),
     getCategories(),
     getCollections(true),
     listProducts({ sort: "popular", perPage: 24 }),
     listProducts({ sort: "popular", perPage: 8 }),
     listProducts({ sort: "newest", perPage: 8 }),
+    getLiveCampaign(),
+    m.shopTheLookEnabled ? getLooks() : Promise.resolve([]),
   ]);
+  const campaignProducts = campaign?.collection ? (await listProducts({ collectionId: campaign.collection.id, perPage: 4 })).items : [];
   const featuredItems = featured.items.filter((p) => p.isBestseller || p.isNew).slice(0, 8);
   const best = bestsellers.items.filter((p) => p.isBestseller);
   const collectionProducts = await Promise.all(collections.slice(0, 2).map((c) => listProducts({ collectionId: c.id, perPage: 4 })));
 
   return (
     <>
+      {m.referralsEnabled && (
+        <Suspense fallback={null}>
+          <ReferralWelcome amount={m.referralFriendDiscount} minOrder={m.referralFriendMinOrder} />
+        </Suspense>
+      )}
       <HeroCarousel slides={banners.filter((b) => b.placement === "hero")} />
 
       <section className="border-b border-line bg-white">
@@ -55,6 +69,26 @@ export default async function ShopHome() {
           ))}
         </ul>
       </section>
+
+      {campaign && (
+        <section className="container-x pt-8" aria-labelledby="campaign-title">
+          <div className={`grid items-start gap-6 overflow-hidden rounded-[var(--radius-card)] p-6 sm:p-8 lg:grid-cols-[1fr_2fr] ${campaign.theme === "accent" ? "bg-accent text-ink-950" : campaign.theme === "light" ? "border border-line bg-white" : "dark-band tech-grid"}`}>
+            <div>
+              <p className="inline-flex items-center gap-1 text-xs font-bold uppercase tracking-wide opacity-80"><PartyPopper className="h-4 w-4" aria-hidden="true" /> {campaign.name}</p>
+              <h2 id="campaign-title" className="mt-2 text-2xl font-extrabold sm:text-3xl">{campaign.headline}</h2>
+              {campaign.description && <p className="mt-2 opacity-80">{campaign.description}</p>}
+              {campaign.coupon && (
+                <p className="mt-4 text-sm">Use code <span className="rounded-lg border border-dashed border-current px-2 py-1 font-mono font-bold">{campaign.coupon.code}</span>{campaign.coupon.description ? <span className="mt-1 block opacity-80">{campaign.coupon.description}</span> : null}</p>
+              )}
+              <p className="mt-3 text-xs opacity-70">Ends {new Date(campaign.endsAt).toLocaleDateString("en-IN", { day: "numeric", month: "short", timeZone: "Asia/Kolkata" })}</p>
+              {campaign.collection && (
+                <Link href={shopHref(`/collections/${campaign.collection.slug}`)} className={`mt-5 inline-flex h-11 items-center gap-2 rounded-full px-5 font-semibold ${campaign.theme === "accent" ? "bg-ink-950 text-white hover:bg-ink-800" : "bg-accent text-ink-950 hover:bg-accent-soft"}`}>Shop {campaign.collection.name} <ArrowRight className="h-4 w-4" /></Link>
+              )}
+            </div>
+            {campaignProducts.length > 0 && <ul className="grid grid-cols-2 gap-x-4 gap-y-6 rounded-2xl bg-white p-4 text-text md:grid-cols-4"><RailItems items={campaignProducts} /></ul>}
+          </div>
+        </section>
+      )}
 
       {settings.storefront.giftFinderEnabled && (
         <section className="container-x pt-8">
@@ -114,6 +148,14 @@ export default async function ShopHome() {
       )}
 
       {h.showBestsellers && best.length > 0 && <Rail eyebrow="Customer favourites" title="Bestsellers" items={best} href={shopHref("/products?sort=popular")} />}
+
+      {looks.length > 0 && (
+        <section className="container-x section pb-0" aria-labelledby="looks-title">
+          <p className="eyebrow">From our Instagram</p>
+          <h2 id="looks-title" className="h-section mt-2">{m.shopTheLookTitle}</h2>
+          <ShopTheLook looks={looks} />
+        </section>
+      )}
 
       {h.showCollections &&
         collections.slice(0, 2).map((c, n) =>

@@ -2,6 +2,7 @@ import "server-only";
 import { shopUrl } from "@/shop/config";
 import { round2, toPaise, fromPaise } from "@/shop/lib/money";
 import { ORDER_TRANSITIONS, type OrderStatus, type PaymentStatus } from "@/shop/lib/order-status";
+import { stageForStatus } from "@/shop/lib/production";
 import { advanceReceived, amountReceived, paysOnline, type PaymentMethod } from "@/shop/lib/payment";
 import { safeEqual } from "./auth/crypto";
 import { clearCart } from "./cart";
@@ -23,15 +24,41 @@ export type OrderItemRow = {
   id: string; product_id: string | null; variant_id: string | null; product_name: string; variant_title: string | null; sku: string | null;
   image_url: string | null; hsn_code: string | null; quantity: number; unit_price: number; customization: Record<string, unknown>;
   line_subtotal: number; discount: number; tax_rate: number; tax_amount: number; line_total: number;
+  /** Upload-to-buy custom print (Phase 2), null for catalogue items. */
+  custom_print_id?: string | null;
 };
 export type TrackingEvent = { status: string; location: string | null; at: string | null; instructions: string | null; type: string | null };
 export type ShipmentRow = {
   id: string; provider: string; carrier: string | null; tracking_number: string | null; tracking_url: string | null; status: string; shipped_at: string | null; delivered_at: string | null; created_at: string;
   last_status: string | null; last_location: string | null; last_event_at: string | null; expected_delivery: string | null; last_synced_at: string | null; sync_error: string | null; events: TrackingEvent[] | null;
+  /** Phase 6: courier label (private storage path) and booked pickup. */
+  label_path?: string | null; pickup_ref?: string | null; pickup_on?: string | null;
 };
 export type OrderRow = {
   id: string; order_number: string; access_key: string; owner_key: string | null; customer_id: string | null; email: string; phone: string; customer_name: string;
   status: OrderStatus; payment_status: PaymentStatus; payment_method: PaymentMethod; advance_amount: number;
+  /** Set when the order was paid through a quote pay link (Phase 2). */
+  pay_link_id?: string | null;
+  /** COD confirmation (Phase 3): pending → confirmed / cancelled; flagged when nobody confirmed in time. */
+  cod_confirm_status?: "pending" | "confirmed" | "cancelled" | null;
+  cod_confirm_channel?: string | null;
+  cod_confirm_sent_at?: string | null;
+  cod_confirmed_at?: string | null;
+  cod_confirm_flagged_at?: string | null;
+  /** Discount for paying online (included in discount_total). */
+  prepaid_discount?: number;
+  /** Phase 4: WhatsApp order updates opt-in, photo of the finished item, review/reminder bookkeeping. */
+  whatsapp_updates?: boolean;
+  printing_photo_path?: string | null;
+  printing_photo_at?: string | null;
+  delivered_at?: string | null;
+  review_request_sent_at?: string | null;
+  reorder_reminder_sent_at?: string | null;
+  /** Phase 5: gift options, loyalty points and referral discount. */
+  gift_message?: string | null; gift_wrap?: boolean; gift_wrap_fee?: number; hide_prices?: boolean;
+  loyalty_points_redeemed?: number; loyalty_discount?: number; loyalty_points_earned?: number; referral_code?: string | null; referral_discount?: number;
+  /** Phase 6: production queue. */
+  production_stage?: string | null; production_priority?: string | null; production_due_on?: string | null;
   shipping_address: notify.EmailOrder["shipping_address"]; billing_address: notify.EmailOrder["shipping_address"];
   gstin: string | null; business_name: string | null; shipping_method: string; shipping_method_label: string | null;
   estimated_delivery_from: string | null; estimated_delivery_to: string | null;
@@ -50,7 +77,8 @@ function normalize(o: OrderRow): OrderRow {
   const n = (v: unknown) => Number(v ?? 0);
   return {
     ...o,
-    advance_amount: n(o.advance_amount), subtotal: n(o.subtotal), discount_total: n(o.discount_total), shipping_total: n(o.shipping_total), cod_fee: n(o.cod_fee), tax_total: n(o.tax_total), grand_total: n(o.grand_total),
+    advance_amount: n(o.advance_amount), subtotal: n(o.subtotal), discount_total: n(o.discount_total), shipping_total: n(o.shipping_total), cod_fee: n(o.cod_fee), tax_total: n(o.tax_total), grand_total: n(o.grand_total), prepaid_discount: n(o.prepaid_discount),
+    gift_wrap_fee: n(o.gift_wrap_fee), loyalty_discount: n(o.loyalty_discount), referral_discount: n(o.referral_discount), loyalty_points_redeemed: n(o.loyalty_points_redeemed), loyalty_points_earned: n(o.loyalty_points_earned),
     items: (o.items ?? []).map((i) => ({ ...i, unit_price: n(i.unit_price), line_subtotal: n(i.line_subtotal), discount: n(i.discount), tax_rate: n(i.tax_rate), tax_amount: n(i.tax_amount), line_total: n(i.line_total) })),
     events: (o.events ?? []).sort((a, b) => a.created_at.localeCompare(b.created_at)),
     shipments: (o.shipments ?? []).sort((a, b) => a.created_at.localeCompare(b.created_at)),
@@ -116,6 +144,14 @@ async function afterConfirmed(o: OrderRow, paid: boolean) {
     notify.sendAdminNewOrder(email, adminOrderUrl(o)),
     checkLowStock(o.items.map((i) => i.variant_id).filter(Boolean) as string[]),
   ]);
+  // Cash due on delivery (COD, or partial COD once the advance is in): ask the customer to confirm.
+  if (o.payment_status === "cod_pending") {
+    const { startCodConfirmation } = await import("./cod-confirm");
+    await startCodConfirmation(o.id).catch((e) => console.error("[shop] COD confirmation failed:", e));
+  }
+  // WhatsApp "order confirmed" (skipped when the COD confirmation request just went by WhatsApp).
+  const { notifyOrderUpdate } = await import("./order-updates");
+  await notifyOrderUpdate(o.id, "order_confirmed");
 }
 
 export async function confirmCodOrder(orderId: string) {
@@ -144,8 +180,17 @@ export async function finalizePaidOrder(orderId: string, p: { providerOrderId: s
   // Partial COD: only the advance is paid; the invoice is issued once the balance is collected on delivery.
   if (settings.tax.enableGstInvoice && !res.advance) await db().rpc("shop_assign_invoice_number", { p_order_id: orderId, p_prefix: settings.store.invoicePrefix });
   const o = await getOrderById(orderId);
+  if (o?.pay_link_id) await markQuoteApproved(o.pay_link_id);
   if (o) await afterConfirmed(o, true);
   return { transitioned: true };
+}
+
+/** A paid pay link moves its enquiry (if any) to "approved". Best effort: the order is already paid. */
+async function markQuoteApproved(payLinkId: string) {
+  const { data } = await db().from("shop_pay_links").select("enquiry_id").eq("id", payLinkId).maybeSingle();
+  if (!data?.enquiry_id) return;
+  await db().from("enquiries").update({ status: "approved" }).eq("id", data.enquiry_id).in("status", ["received", "under_review", "quotation_sent"])
+    .then(({ error }) => error && console.error("[shop] enquiry status update failed:", error.message));
 }
 
 export async function recordPaymentFailure(orderId: string, payment: razorpay.RazorpayPayment) {
@@ -197,6 +242,11 @@ export async function updateOrderStatus(orderId: string, next: OrderStatus, acto
     patch.payment_status = "paid";
     patch.paid_at = new Date().toISOString();
   }
+  // Starts the return window and the review / "order again" timers.
+  if (next === "delivered") patch.delivered_at = new Date().toISOString();
+  // Keep the production board in step when the status is changed elsewhere (order page, bulk actions).
+  const stage = stageForStatus(next, o.production_stage);
+  if (stage && stage !== o.production_stage) { patch.production_stage = stage; patch.production_stage_at = new Date().toISOString(); }
   // Conditional on the status we read: if a second click / courier sync already moved the order,
   // nothing is updated and we stop here — no second history entry, invoice or email.
   const upd = must(await db().from("shop_orders").update(patch).eq("id", orderId).eq("status", o.status).select("id"), "update status");
@@ -230,7 +280,22 @@ export async function updateOrderStatus(orderId: string, next: OrderStatus, acto
   if (next === "shipped")
     await step("shipped email", () => notify.sendOrderShipped(toEmailOrder(fresh), { carrier: last?.carrier ?? null, tracking_number: last?.tracking_number ?? null, tracking_url: last?.tracking_url ?? null }));
   if (next === "delivered") await step("delivered email", () => notify.sendOrderDelivered(toEmailOrder(fresh)));
+  if (next === "delivered" && fresh.customer_id)
+    await step("loyalty points", async () => {
+      const { earnForOrder } = await import("./loyalty");
+      const pts = await earnForOrder(fresh);
+      if (pts > 0) await addEvent(orderId, { note: `${pts} loyalty points earned`, actor: "system", visible: true });
+    });
   if (next === "payment_confirmed" && o.status === "pending_payment") await afterConfirmed(fresh, true);
+  if (next === "printing")
+    await step("filament", async () => {
+      const { deductFilamentForOrder } = await import("./production");
+      await deductFilamentForOrder(orderId, actor);
+    });
+  if (next === "printing" || next === "shipped" || next === "delivered") {
+    const { notifyOrderUpdate } = await import("./order-updates");
+    await notifyOrderUpdate(fresh, next === "printing" ? "order_printing" : next === "shipped" ? "order_shipped" : "order_delivered");
+  }
   return fresh;
 }
 
@@ -247,6 +312,9 @@ export async function cancelOrder(orderId: string, opts: { actor: string; reason
     "cancel",
   );
   await addEvent(orderId, { status: "cancelled", note: opts.reason ? `Cancelled: ${opts.reason}` : "Cancelled", actor: opts.actor });
+  // Loyalty points used on the order come back and a pending referral is freed (the stock
+  // release does the same; this covers "cancel without restocking"). Idempotent.
+  await import("./loyalty").then((m) => m.settleCancelled(orderId)).catch((e) => console.error("[shop] loyalty settle on cancel failed:", e));
 
   let refundNote: string | null = null;
   // Refund what was actually paid: the full total, or just the advance of a partial-COD order.
@@ -307,6 +375,8 @@ export async function refundOrder(orderId: string, opts: { amount: number; reaso
   await db().from("shop_orders").update(patch).eq("id", orderId);
   await addEvent(orderId, { status: full && opts.markStatus !== false ? "refunded" : null, payment_status: patch.payment_status as PaymentStatus, note: `Refund of ₹${amount}${viaGateway > 0 && manualPart > 0 ? ` (₹${viaGateway} via Razorpay, ₹${manualPart} recorded manually)` : status === "manual" ? " (recorded manually)" : ""}: ${opts.reason}`, actor: opts.actor });
   if (opts.restock) await db().rpc("shop_release_order_stock", { p_order_id: orderId, p_reason: "refund", p_release_coupon: false });
+  // Loyalty: points spent come back and points earned go, in proportion to the share refunded.
+  await import("./loyalty").then((m) => m.settleAfterRefund(orderId, round2(refunded + amount), received)).catch((e) => console.error("[shop] loyalty settle on refund failed:", e));
   if (!opts.silent) await notify.sendRefundProcessed(toEmailOrder(o), amount);
   return { amount, status, viaGateway, manual: manualPart };
 }
@@ -323,8 +393,18 @@ export async function upsertShipment(orderId: string, s: { id?: string | null; c
     ...(s.status === "shipped" || s.status === "in_transit" ? { shipped_at: new Date().toISOString() } : {}),
     ...(s.status === "delivered" ? { delivered_at: new Date().toISOString() } : {}),
   };
+  const before = s.id ? (await db().from("shop_shipments").select("status").eq("id", s.id).eq("order_id", orderId).maybeSingle()).data?.status : null;
   if (s.id) must(await db().from("shop_shipments").update(row).eq("id", s.id).eq("order_id", orderId), "update shipment");
   else must(await db().from("shop_shipments").insert(row), "add shipment");
+  // "Out for delivery" goes to the customer once the order itself is shipped (when the admin ships the
+  // order in the same step, shipmentAction sends it right after the "shipped" update).
+  if (s.status === "out_for_delivery" && before !== "out_for_delivery") {
+    const { data: o } = await db().from("shop_orders").select("status").eq("id", orderId).maybeSingle();
+    if (o?.status === "shipped") {
+      const { notifyOrderUpdate } = await import("./order-updates");
+      await notifyOrderUpdate(orderId, "order_out_for_delivery");
+    }
+  }
   await addEvent(orderId, { note: `Shipment ${s.id ? "updated" : "added"}: ${[s.carrier, s.trackingNumber, s.status].filter(Boolean).join(" · ")}`, actor, visible: false });
 }
 

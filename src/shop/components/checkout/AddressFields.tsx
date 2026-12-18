@@ -1,14 +1,16 @@
 "use client";
 
-import { useId } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { api } from "../api";
 import { STATE_NAMES } from "@/shop/lib/india";
 
 export type AddressValue = { fullName: string; phone: string; line1: string; line2: string; landmark: string; city: string; state: string; pincode: string };
 export const emptyAddress = (): AddressValue => ({ fullName: "", phone: "", line1: "", line2: "", landmark: "", city: "", state: "", pincode: "" });
 
 /** Indian address form: 10-digit mobile, 6-digit PIN, state list (GST place of supply). */
-export function AddressFields({ value, onChange, errors = {}, prefix }: { value: AddressValue; onChange: (v: AddressValue) => void; errors?: Record<string, string>; prefix: string }) {
+export function AddressFields({ value, onChange, errors = {}, prefix, autofill = false }: { value: AddressValue; onChange: (v: AddressValue) => void; errors?: Record<string, string>; prefix: string; autofill?: boolean }) {
   const id = useId();
+  const filled = usePinAutofill(autofill, value, onChange);
   const set = (k: keyof AddressValue) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => onChange({ ...value, [k]: e.target.value });
   const err = (k: string) => errors[`${prefix}.${k}`];
   const field = (k: keyof AddressValue, label: string, props: React.InputHTMLAttributes<HTMLInputElement> = {}, optional = false, className = "") => (
@@ -27,6 +29,7 @@ export function AddressFields({ value, onChange, errors = {}, prefix }: { value:
       {field("landmark", "Landmark", { maxLength: 120 }, true)}
       {field("pincode", "PIN code", { autoComplete: "postal-code", inputMode: "numeric", required: true, maxLength: 6, pattern: "[1-9][0-9]{5}" })}
       {field("city", "City / town", { autoComplete: "address-level2", required: true, maxLength: 80 })}
+      {filled && <p className="-mt-2 text-xs text-muted sm:col-span-2" role="status">City and state filled from the PIN code — change them if needed.</p>}
       <div>
         <label htmlFor={`${id}-state`} className="field-label">State / UT</label>
         <select id={`${id}-state`} className="input" value={value.state} onChange={set("state")} required autoComplete="address-level1" aria-invalid={!!err("state")}>
@@ -37,4 +40,45 @@ export function AddressFields({ value, onChange, errors = {}, prefix }: { value:
       </div>
     </div>
   );
+}
+
+/**
+ * Fills city and state when a valid PIN is typed. Only fields that are empty — or still hold what
+ * we filled last time — are changed, so the customer's own edits always win.
+ */
+function usePinAutofill(enabled: boolean, value: AddressValue, onChange: (v: AddressValue) => void) {
+  const last = useRef<{ city: string; state: string }>({ city: "", state: "" });
+  const latest = useRef({ value, onChange });
+  useEffect(() => {
+    latest.current = { value, onChange };
+  });
+  const [filled, setFilled] = useState(false);
+  const pin = /^[1-9]\d{5}$/.test(value.pincode) ? value.pincode : null;
+  useEffect(() => {
+    if (!enabled || !pin) return;
+    let cancelled = false;
+    const t = setTimeout(async () => {
+      try {
+        const r = await api<{ place: { city: string | null; state: string | null } | null }>(`/pincode?pin=${pin}&place=1`);
+        const v = latest.current.value;
+        if (cancelled || !r.place || v.pincode !== pin) return;
+        const next = { ...v };
+        let changed = false;
+        if (r.place.city && (!v.city.trim() || v.city === last.current.city)) { next.city = r.place.city; changed = true; }
+        if (r.place.state && (!v.state || v.state === last.current.state)) { next.state = r.place.state; changed = true; }
+        last.current = { city: r.place.city ?? last.current.city, state: r.place.state ?? last.current.state };
+        if (changed && (next.city !== v.city || next.state !== v.state)) {
+          latest.current.onChange(next);
+          setFilled(true);
+        }
+      } catch {
+        /* autofill is a convenience — typing still works */
+      }
+    }, 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [enabled, pin]);
+  return filled;
 }

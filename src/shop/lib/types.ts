@@ -35,6 +35,8 @@ export type VariantView = {
   /** Per-variant size (falls back to the product's dimensions). */
   dimensionsMm: { length: number | null; width: number | null; height: number | null } | null;
   sizeReferenceUrl: string | null;
+  /** Bulk quantity tiers for this variant (its own, else the product's). */
+  bulkTiers: { minQty: number; percent: number }[];
 };
 
 export type ProductMedia = { id: string; kind: "video" | "timelapse"; url: string; posterUrl: string | null; title: string | null };
@@ -94,6 +96,8 @@ export type ProductDetail = {
   swatches: Record<string, Swatch>;
   giftRecipients: string[];
   giftOccasions: string[];
+  /** Product's own "Request bulk quote" quantity (null = store default). */
+  bulkQuoteMinQty: number | null;
   variants: VariantView[];
   /** Option axes in display order, e.g. { Size: ["Small","Large"], Color: [...] } */
   axes: { name: string; values: string[] }[];
@@ -118,4 +122,8 @@ export type CartLineView = {
   customizationLabels: { label: string; value: string }[];
   lineTotal: number;
   issue: string | null;
+  /** "custom_print": an uploaded model (Phase 2). Fixed quantity, remove only, prepaid only. */
+  kind?: "product" | "custom_print";
+  /** Bulk tier reached for this line (% off), shown in the cart. */
+  bulkPercent?: number;
 };

@@ -41,6 +41,7 @@ export function errorResponse(err: unknown) {
   if (err instanceof ShopError) return json({ error: err.message, code: err.code, fields: err.fields }, err.status);
   if (err instanceof ZodError) return json({ error: "Please check the highlighted fields.", fields: fieldErrors(err) }, 422);
   console.error("[shop] unhandled error:", err);
+  void import("@/lib/monitoring-server").then(({ captureError }) => captureError(err, { kind: "api" })).catch(() => {});
   return json({ error: "Something went wrong. Please try again." }, 500);
 }
 

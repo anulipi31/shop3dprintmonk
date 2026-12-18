@@ -74,7 +74,23 @@ export const paymentSettingsSchema = z.object({
   partialCodAdvancePercent: z.number().int().min(10).max(90).default(50),
   /** Minutes an unpaid online order holds its stock before it is released. */
   pendingPaymentMinutes: z.number().int().min(10).max(1440).default(45),
-});
+  /** Open Razorpay Checkout with UPI first (QR on desktop, UPI apps on phones). */
+  upiFirst: z.boolean().default(false),
+  /** "Discount for paying online": applied only when the whole order is paid online. */
+  prepaidDiscountEnabled: z.boolean().default(false),
+  prepaidDiscountType: z.enum(["percent", "fixed"]).default("percent"),
+  /** % (up to 50) or ₹ off the items. */
+  prepaidDiscountValue: z.number().min(0).max(100000).default(5),
+  /** Cap in ₹ for a % discount (0 = no cap). */
+  prepaidDiscountMax: z.number().min(0).max(100000).default(100),
+  /** Ask COD / partial-COD customers to confirm their order (WhatsApp/SMS, or email when neither is set up). */
+  codConfirmEnabled: z.boolean().default(false),
+  /** Unconfirmed COD orders are flagged in the admin after this many hours. */
+  codConfirmFlagHours: z.number().int().min(1).max(168).default(12),
+  /** Cancel unconfirmed full-COD orders after this many hours (0 = never). */
+  codAutoCancelHours: z.number().int().min(0).max(336).default(0),
+}).refine((p) => p.prepaidDiscountType !== "percent" || p.prepaidDiscountValue <= 50, { path: ["prepaidDiscountValue"], message: "A percentage discount can be at most 50%" })
+  .refine((p) => !p.codAutoCancelHours || p.codAutoCancelHours > p.codConfirmFlagHours, { path: ["codAutoCancelHours"], message: "Cancel after more hours than the flag (or 0 = never)" });
 
 export const policySettingsSchema = z.object({
   returns: str(
@@ -124,6 +140,139 @@ export const storefrontSettingsSchema = z.object({
   giftFinderEnabled: z.boolean().default(false),
   giftRecipients: z.array(z.string().trim().min(1).max(30)).max(20).default(["Him", "Her", "Kids", "Parents", "Friends", "Couples", "Colleagues", "Pet lovers"]),
   giftOccasions: z.array(z.string().trim().min(1).max(30)).max(20).default(["Birthday", "Anniversary", "Diwali", "Rakhi", "Wedding", "Housewarming", "Christmas", "Thank you"]),
+  /** Bulk / B2B quantity tiers set on products and variants. Changes prices, so off by default. */
+  bulkTiersEnabled: z.boolean().default(false),
+  /** Show "Request bulk quote" from this quantity (products can override). 0 = never. */
+  bulkQuoteMinQty: z.number().int().min(0).max(100000).default(100),
+  /** Upload-to-buy custom printing (/custom-print). Prepaid only; prices come from the pricing config. */
+  customPrintEnabled: z.boolean().default(false),
+  customPrintColours: z.array(z.string().trim().min(1).max(30)).min(1).max(30).default(["Black", "White", "Grey", "Red", "Blue", "Orange"]),
+  /** Quote-to-order pay links (/pay/<secret>) created from Admin → Pay links. */
+  payLinksEnabled: z.boolean().default(false),
+  /** Fill city and state from the PIN code at checkout (the customer can still edit them). */
+  pinAutofill: z.boolean().default(false),
+  /** Sign in / check out with a 6-digit code sent by email (and SMS/WhatsApp when set up). Password sign-in stays. */
+  otpLoginEnabled: z.boolean().default(false),
+  /** One reminder for carts left without an order (email; WhatsApp too when set up and the customer agreed). */
+  abandonedCartEnabled: z.boolean().default(false),
+  /** Hours of inactivity before the reminder is sent. */
+  abandonedCartHours: z.number().int().min(1).max(168).default(4),
+  /** Single-use coupon in the reminder: % off (0 = no coupon). */
+  abandonedCartCouponPercent: z.number().int().min(0).max(50).default(0),
+  /** Days the reminder coupon stays valid. */
+  abandonedCartCouponDays: z.number().int().min(1).max(60).default(7),
+});
+
+/** After purchase (Phase 4): order updates, returns, review requests and reminders. All off by default. */
+export const afterSalesSettingsSchema = z.object({
+  /** WhatsApp order updates (confirmed, printing, shipped, out for delivery, delivered). Needs WhatsApp templates. */
+  whatsappOrderUpdates: z.boolean().default(false),
+  /** Self-service returns and replacements from the order page. */
+  returnsEnabled: z.boolean().default(false),
+  /** Days after delivery a return or replacement can be requested. */
+  returnWindowDays: z.number().int().min(1).max(60).default(7),
+  /** Offer "Replacement" as well as "Return for a refund". */
+  replacementsEnabled: z.boolean().default(true),
+  /** Ask for a review N days after delivery (email; WhatsApp too when set up and opted in). */
+  reviewRequestsEnabled: z.boolean().default(false),
+  reviewRequestDays: z.number().int().min(1).max(60).default(5),
+  /** Reward coupon for an approved review with photos: % off (0 = no reward). */
+  photoReviewRewardPercent: z.number().int().min(0).max(50).default(0),
+  photoReviewRewardDays: z.number().int().min(1).max(365).default(60),
+  /** Opt-in "Order again" and festival reminders (Admin → Reminders). */
+  remindersEnabled: z.boolean().default(false),
+  /** "Order again" reminder this many days after delivery (0 = no reorder reminder). */
+  reorderReminderDays: z.number().int().min(0).max(365).default(0),
+});
+
+/** Loyalty and marketing (Phase 5). Everything that changes prices is off by default. */
+export const marketingSettingsSchema = z.object({
+  /** Loyalty points: earned on delivered orders (signed-in customers), redeemed at checkout. */
+  loyaltyEnabled: z.boolean().default(false),
+  /** Points earned per ₹100 paid for items. */
+  loyaltyEarnPer100: z.number().min(0).max(100).default(2),
+  /** ₹ value of one point. */
+  loyaltyPointValue: z.number().min(0.01).max(100).default(1),
+  /** Points can pay for at most this % of the items. */
+  loyaltyMaxRedeemPercent: z.number().int().min(1).max(50).default(20),
+  /** Smallest balance that can be redeemed. */
+  loyaltyMinRedeemPoints: z.number().int().min(1).max(100000).default(50),
+  /** Earned points expire after this many days (0 = never). */
+  loyaltyExpiryDays: z.number().int().min(0).max(3650).default(365),
+  /** Referral programme: the friend gets ₹ off their first order, the referrer gets ₹ credit (a single-use code). */
+  referralsEnabled: z.boolean().default(false),
+  referralFriendDiscount: z.number().min(0).max(100000).default(100),
+  /** Items value the friend's first order needs for the discount. */
+  referralFriendMinOrder: z.number().min(0).max(1000000).default(499),
+  referralReward: z.number().min(0).max(100000).default(100),
+  /** Days the referrer's credit code stays valid. */
+  referralRewardDays: z.number().int().min(1).max(730).default(90),
+  /** Rewards one customer can earn (0 = no limit). */
+  referralMaxRewards: z.number().int().min(0).max(1000).default(10),
+  /** Off: the referral discount and a coupon don't combine — the bigger one is used. */
+  referralStacksWithCoupons: z.boolean().default(false),
+  /** Festival campaigns (Admin → Campaigns): banners, a coupon and a collection between two dates. */
+  campaignsEnabled: z.boolean().default(true),
+  /** Gift message (printed on a card) and "hide prices on the packing slip" at checkout. */
+  giftOptionsEnabled: z.boolean().default(false),
+  giftMessageMaxLength: z.number().int().min(20).max(500).default(200),
+  /** Gift wrap add-on at checkout. */
+  giftWrapEnabled: z.boolean().default(false),
+  giftWrapPrice: z.number().min(0).max(10000).default(49),
+  /** "Shop the look": Instagram photos linked to products, on the homepage. */
+  shopTheLookEnabled: z.boolean().default(false),
+  shopTheLookTitle: str("Shop the look"),
+});
+
+/** Phase 6: print farm, courier labels and first-party analytics. */
+export const productionSettingsSchema = z.object({
+  /** Take filament off the assigned spool when an order moves to "Printing". */
+  deductFilament: z.boolean().default(false),
+  /** Email the admins once when a spool drops to its low-stock weight. */
+  lowFilamentAlerts: z.boolean().default(true),
+  /** Parcel used when booking a courier (when variants have no weight). */
+  parcelWeightG: z.number().int().min(10).max(30000).default(500),
+  parcelLengthCm: z.number().int().min(1).max(200).default(20),
+  parcelBreadthCm: z.number().int().min(1).max(200).default(15),
+  parcelHeightCm: z.number().int().min(1).max(200).default(10),
+  /** Book the courier pickup for the next working day when a label is created. */
+  schedulePickup: z.boolean().default(true),
+  /** First-party funnel and search analytics (after cookie consent). */
+  analyticsEnabled: z.boolean().default(false),
+  analyticsRetentionDays: z.number().int().min(30).max(730).default(395),
+});
+
+/** Phase 7: WhatsApp chat button, product FAQ, trust badges and order tracking. */
+const line = (max: number, def: string) => z.string().trim().max(max).default(def);
+export const supportSettingsSchema = z.object({
+  /** Floating WhatsApp button (needs the WhatsApp number in Store details). */
+  chatEnabled: z.boolean().default(true),
+  chatMessage: line(300, "Hi 3D PRINTMONK, I have a question about your shop."),
+  /** {{product}} and {{link}} are filled in on product pages. */
+  chatProductMessage: line(300, "Hi 3D PRINTMONK, I have a question about {{product}}: {{link}}"),
+  /** {{order_number}} is filled in on order pages. */
+  chatOrderMessage: line(300, "Hi 3D PRINTMONK, I have a question about my order {{order_number}}."),
+  faqEnabled: z.boolean().default(true),
+  trustBadgesEnabled: z.boolean().default(true),
+  badgeMadeIn: line(80, "Printed in our Delhi print farm"),
+  badgeSecure: line(80, "Secure payment: UPI, cards, net banking"),
+  badgeReturns: line(80, "Easy returns if it arrives damaged or wrong"),
+  badgeInvoice: line(80, "GST invoice with every order"),
+  /** /track: order number + mobile number → order status. */
+  trackEnabled: z.boolean().default(true),
+});
+
+/** Phase 8: installable app, push notifications and the Google product feed. */
+export const appSettingsSchema = z.object({
+  appName: z.string().trim().min(1).max(45).default("3D PRINTMONK Shop"),
+  appShortName: z.string().trim().min(1).max(12).default("PRINTMONK"),
+  /** Offer "Get updates on this device" on order pages (needs the VAPID keys). */
+  pushEnabled: z.boolean().default(true),
+  /** /feeds/google.xml for Google Merchant Center. */
+  googleFeedEnabled: z.boolean().default(false),
+  feedBrand: z.string().trim().max(70).default(""),
+  /** Google product category, e.g. "Home & Garden > Decor" or its numeric id. */
+  feedGoogleCategory: z.string().trim().max(200).default(""),
 });
 
 export const settingsSchemas = {
@@ -135,6 +284,11 @@ export const settingsSchemas = {
   notifications: notificationSettingsSchema,
   homepage: homepageSettingsSchema,
   storefront: storefrontSettingsSchema,
+  afterSales: afterSalesSettingsSchema,
+  marketing: marketingSettingsSchema,
+  production: productionSettingsSchema,
+  support: supportSettingsSchema,
+  app: appSettingsSchema,
 } as const;
 
 export type SettingsSection = keyof typeof settingsSchemas;
