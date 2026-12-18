@@ -84,7 +84,10 @@ export async function bookShipment(orderId: string, provider: LabelProvider, act
 
   // Claim (expires after 2 minutes in case the server stopped half-way).
   const stale = new Date(Date.now() - 120_000).toISOString();
-  const claim = must(await db().from("shop_orders").update({ shipment_booking_at: new Date().toISOString() }).eq("id", o.id).or(`shipment_booking_at.is.null,shipment_booking_at.lt.${stale}`).select("id"), "claim booking");
+  const nowIso = new Date().toISOString();
+  // Two conditional updates (each atomic): a free order, or one whose earlier claim went stale.
+  let claim = must(await db().from("shop_orders").update({ shipment_booking_at: nowIso }).eq("id", o.id).is("shipment_booking_at", null).select("id"), "claim booking");
+  if (!claim?.length) claim = must(await db().from("shop_orders").update({ shipment_booking_at: nowIso }).eq("id", o.id).lt("shipment_booking_at", stale).select("id"), "claim booking");
   if (!claim?.length) throw new ShopError(`${o.order_number} is already being booked.`, 409);
 
   try {

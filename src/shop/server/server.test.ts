@@ -102,4 +102,12 @@ describe("admin roles", () => {
     // The loyalty and referral amounts are store settings: owner only.
     expect(can("manager", "settings")).toBe(false);
   });
+  it("gives the production role the print farm only (no prices, orders or customers)", () => {
+    for (const p of ["production", "filament"] as const) for (const r of ["owner", "manager", "staff", "production"] as const) expect(can(r, p)).toBe(true);
+    for (const p of ["dashboard", "orders", "refunds", "customers", "products", "inventory", "discounts", "content", "reviews", "settings", "team", "quotes", "analytics", "templates"] as const) expect(can("production", p)).toBe(false);
+    expect(can("manager", "analytics")).toBe(true);
+    expect(can("manager", "templates")).toBe(true);
+    expect(can("staff", "analytics")).toBe(false);
+    expect(can("staff", "templates")).toBe(false);
+  });
 });

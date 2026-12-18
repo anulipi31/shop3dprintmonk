@@ -21,7 +21,7 @@ The Shop is a full ecommerce application built into this Next.js project. It is 
 | **Orders** | Confirmation page & emails, secret order links for guests, status timeline (incl. *Printing*), shipment tracking links, GST invoice (print / save as PDF / download), retry payment, customer cancellation (with automatic refund), buy again. |
 | **After purchase** | WhatsApp order updates (opt-in), photo of the finished item before dispatch, self-service returns and replacements with photos, review requests with photo-review rewards (verified buyers only), opt-in "order again" and occasion reminders (§3.12). All off by default. |
 | **Accounts** | Register, sign in/out, email verification, forgot/reset password, profile, password change (signs out other devices), address book, order history, wishlist, account deletion request. |
-| **Admin** | Separate login with roles (owner/manager/staff; pay links need the `quotes` permission: owner and manager), dashboard with date filters and revenue chart, products (multi-image upload & reordering, variants generator, SKUs, stock, sale prices, dimensions/weight, specs, personalisation builder, GST/HSN, SEO, scheduling, featured/bestseller/new, CSV import/export), categories, collections, banners & homepage sections, orders (search, filters, status workflow, payment confirmation, shipments & tracking, Shiprocket, invoices, refunds, cancellations, notes, CSV export), customers (profile, orders, addresses, notes, suspend, GDPR/DPDP erasure, CSV export), inventory (low/out filters, adjustments, movement history), discounts, reviews moderation, team & activity log, store settings (business/GST, tax, payments, shipping methods & rates, PIN rules, notifications, policies). |
+| **Admin** | Separate login with roles (owner/manager/staff/production; pay links need the `quotes` permission: owner and manager; production sees only the production queue, job sheets and filament), dashboard with date filters and revenue chart, products (multi-image upload & reordering, variants generator, SKUs, stock, sale prices, dimensions/weight, specs, personalisation builder, GST/HSN, SEO, scheduling, featured/bestseller/new, CSV import/export), categories, collections, banners & homepage sections, production queue, job sheets, filament & printers, courier labels, bulk actions, Tally export, message templates, analytics, orders (search, filters, status workflow, payment confirmation, shipments & tracking, Shiprocket, invoices, refunds, cancellations, notes, CSV export), customers (profile, orders, addresses, notes, suspend, GDPR/DPDP erasure, CSV export), inventory (low/out filters, adjustments, movement history), discounts, reviews moderation, team & activity log, store settings (business/GST, tax, payments, shipping methods & rates, PIN rules, notifications, policies). |
 | **Emails** | Welcome + verification, verification resend, password reset (customer & admin), order confirmation, payment received, payment failed (retry link), shipped (tracking), delivered, cancelled, refund processed, admin new-order alert, low-stock alert. Sent through the site's existing Resend setup. |
 
 ## 2. Architecture
@@ -160,8 +160,9 @@ parcel is handed over. It works on its own, so you can switch full COD off and k
 - **Flow:** advance paid → order *Payment confirmed*, payment "Advance paid · balance on delivery".
   The admin order page shows **collect ₹X in cash on delivery**. **Mark delivered** records the balance
   as collected, makes the order fully paid and issues the GST invoice (not before).
-- **Shiprocket:** the one-click Shiprocket booking is disabled for these orders. Book the parcel
-  in Shiprocket yourself as COD for the balance amount, then enter the AWB on the order.
+- **Shiprocket:** the one-click Shiprocket booking is disabled for these orders. Book them with
+  Delhivery (§3.14, it collects just the balance) or in Shiprocket yourself as COD for the balance
+  amount, then enter the AWB on the order.
 - **Refunds/cancellations:** cancelling before delivery refunds the advance through Razorpay.
   After delivery, a refund up to the advance goes through Razorpay. Anything above it (the cash
   part) is recorded as a manual refund for you to transfer by UPI/bank.
@@ -179,7 +180,8 @@ parcel is handed over. It works on its own, so you can switch full COD off and k
   order page; tracking links are generated for Delhivery, Blue Dart, DTDC, Xpressbees, Ekart, India Post.
 - **Shiprocket** (optional): set `SHIPROCKET_*` variables, create a pickup location with the same
   name, then set **Shipping provider** to `shiprocket` in Admin → Store settings → Shipping — PIN serviceability
-  checks use the Shiprocket API and orders get a **Create via Shiprocket** button.
+  checks use the Shiprocket API and orders get a **Create shipment · Shiprocket** button (label and
+  pickup too — see §3.14).
 
 ### 3.4a Delhivery (live tracking)
 
@@ -210,7 +212,8 @@ curl -s https://www.3dprintmonk.com/shop/api/cron -H "Authorization: Bearer $CRO
 It releases stock from unpaid orders (after checking Razorpay), syncs Delhivery tracking, and cleans up expired sessions,
 tokens, abandoned guest carts and unbought custom-print uploads (§3.10). When switched on (§3.11) it also flags or
 cancels unconfirmed COD orders and sends abandoned-cart reminders, (§3.12) review requests, occasion campaigns
-and "order again" reminders, and (§3.13) expires loyalty points and rewards referrers. Keep the existing daily `/api/cron/cleanup-uploads` job too.
+and "order again" reminders, (§3.13) expires loyalty points and rewards referrers, and (§3.14) prunes old
+analytics events. Keep the existing daily `/api/cron/cleanup-uploads` job too.
 
 ### 3.6 Email
 
@@ -655,6 +658,138 @@ limit). Link up to 12 products and, optionally, the Instagram post. The homepage
 7. Admin → Homepage & content → *Add a look* (upload) → link 2 products → homepage → tap the photo.
 8. Repeat 3–7 at 375 px wide.
 
+### 3.14 Print farm, labels and admin tools (Phase 6)
+
+Run the latest `supabase/shop-schema.sql` first. It's idempotent and adds:
+- the **production** role;
+- `shop_printers`, `shop_filament_spools`, `shop_filament_movements`, `shop_message_templates` and
+  `shop_events` (RLS on, no public policies);
+- columns for the production stage, priority and due date; printer, spool and grams per item;
+  label and pickup per shipment; filament per variant;
+- the functions `shop_filament_deduct`, `shop_filament_adjust`, `shop_analytics` and `shop_events_prune`
+  (service role only).
+
+Settings are under **Admin → Store settings → Production & shipping labels**:
+
+| Setting | Default |
+| --- | --- |
+| Take filament off the spool when printing starts | off |
+| Email the admins when a spool runs low | on |
+| Parcel weight and size for courier bookings | 500 g, 20 × 15 × 10 cm |
+| Book the pickup when a label is created | on |
+| First-party analytics | off |
+| Keep analytics events for | 395 days |
+
+**Roles.** Owner, manager, staff and the new **production** role. A production account sees the
+production queue, job sheets and **Filament & printers** only. It sees no prices (spool costs are hidden
+too), and of the customer only the name and city. It lands on the board after signing in. Analytics and
+Message templates are for owners and managers. The full matrix is on **Team & roles**.
+
+**Production queue workflow** (**Admin → Production**):
+1. Every confirmed order appears in **To print**. A COD order whose customer hasn't confirmed it shows
+   a badge and can't move on until they do.
+2. Open *Assign / details* on a card to set the priority (urgent cards go first), a due date (default:
+   order date + processing days, Monday–Saturday), and a printer and filament spool per item.
+3. Move cards by dragging them, or with the ← / → buttons (these work on phones):
+   *To print → Printing → Finishing → QC → Packed*. The order status follows: To print = Processing;
+   Printing, Finishing and QC = Printing (the customer gets the usual "Now printing" update); Packed =
+   Ready for shipment. Every move is written to the order history (team only).
+4. Filter the board by printer (or "not assigned"), material and due date (overdue, today, this week).
+5. **Job sheets**: one per card, or *Job sheets A5 / A4* for every card shown. Each sheet lists the
+   order number, SKU, variant, colour and material, quantity, personalisation and gift message in large
+   type, the printer and spool, and tick boxes. Custom-print 3D files get a download link valid for
+   1 hour. The QR code opens the order; for the production role it opens the order's card on the board.
+   All text is escaped.
+6. Status changes made on the order page or with bulk actions keep the board in step.
+
+**Filament & printers** (**Admin → Filament & printers**):
+- Add spools: material, colour, brand, weight, cost and low-stock weight. Correct the weight with
+  *Adjust* (+ for a new reel, − for waste). Every change is logged, and a spool never goes below zero.
+- Add or retire printers.
+- *Material usage* records what each variant is printed in and the grams per unit. *Fill empty…*
+  copies the product's material and colour option.
+- *Running low* lists the low spools and the products whose colour has only low spools, or no spool.
+- With *Take filament off the spool when printing starts* on, moving an order to Printing deducts
+  grams × quantity from each item's assigned spool. This happens once per item and under a lock. When
+  a spool reaches its low-stock weight, the admins get one email; the alert resets when it's refilled.
+
+**Courier labels.**
+- Shiprocket works once `SHIPROCKET_*` is set. Delhivery needs `DELHIVERY_API_TOKEN` and
+  `DELHIVERY_PICKUP_LOCATION` (the warehouse name exactly as registered in Delhivery One).
+  Store settings → Integrations shows which are configured.
+- *Create shipment · Delhivery / Shiprocket* on the order page books the parcel and stores the AWB.
+  It downloads the label PDF (https only, at most 5 MB, must be a PDF) into private storage
+  (`shop-labels/…`) and books the pickup for the next working day.
+- COD and partial-COD balances are sent as the cash to collect. Shiprocket can't collect only a
+  balance, so use Delhivery for those orders.
+- A booking can't run twice at once, and an order that already has a courier AWB isn't booked again.
+- If the label isn't ready yet, use *Get label*. The label opens from *Courier label (PDF)*.
+
+**Bulk actions** (**Admin → Orders**: tick orders, or *select all* on the page):
+- *Mark ready*.
+- *Create labels · Delhivery / Shiprocket*: up to 50 at a time. Each order succeeds or fails on its
+  own, and the result lists every failure.
+- *Print job sheets*, *Print invoices* (issued GST invoices on one page), *Print labels* (one PDF).
+- *Mark shipped from AWB list*: paste or upload lines of `order_number, courier, AWB`. Each order is
+  marked shipped and the customer gets the shipped email or WhatsApp. Bad lines are reported.
+
+**Accounting (Tally) CSV** (*Admin → Orders → Accounting (Tally) CSV*, filtered by invoice date with
+the From/To dates):
+- One row per invoiced item with: voucher date (dd-mm-yyyy), *Sales*, invoice number, order number,
+  party (business name if given), GSTIN, place of supply with state code, HSN, quantity, rate, taxable
+  value, GST %, CGST + SGST (same state) or IGST, and the line total.
+- Shipping, COD and gift-wrap charges are one extra row (SAC 996812, at the shipping GST rate).
+
+**Message templates** (**Admin → Message templates**):
+- **Emails.** Reword the subject and opening text of the customer emails: order confirmed, payment
+  received/failed, COD confirmation, printing, photo, shipped, out for delivery, delivered, cancelled,
+  refund, cart reminder, review request/reward, referral reward and return updates. Use placeholders
+  such as `{{name}}`, `{{order_number}}`, `{{tracking_link}}`; the page lists the ones each message
+  can use. Order details, buttons and links (tracking, unsubscribe…) are always added below your text.
+- **WhatsApp / SMS.** These are pre-approved templates. Write the same text as the approved template;
+  the placeholders, in the order you write them, become its variables. Submit the numbered version
+  shown on the page to Meta (or DLT) and enter the approved template name.
+- Everything is escaped, and the preview uses sample details. Unknown placeholders or broken
+  brackets can't be saved. At send time, any problem (switched off, missing value, database error)
+  falls back to the built-in wording.
+- Sign-in codes, email verification and password emails always use the built-in text.
+
+**Analytics** (**Admin → Analytics**). With *First-party analytics* on, the shop shows the cookie
+banner (also without Google Analytics). Only visitors who press *Accept* send events: product view, add
+to cart, checkout started, order, search. Events carry a random per-tab id, a product id or a cleaned
+search phrase. No names, emails, phones or IPs are stored, and search phrases that look like an email
+or phone number are dropped. The page shows:
+- the funnel (sessions per step and the conversion between steps);
+- top searches and searches with no results;
+- the COD vs prepaid share;
+- the COD refused/returned rate by PIN area (first three digits) and by state;
+- best-selling colours and sizes;
+- the average print-to-dispatch time (first move to Printing → shipped).
+
+Order figures don't need consent. The cron deletes events older than the retention setting.
+
+**Scheduled job.** The 15-minute cron (§3.5) also prunes old analytics events.
+
+**Manual test (staging):**
+1. Team & roles: invite a *production* user. Signed in, they see only Production and Filament, no
+   prices and no phone numbers. Scanning a job-sheet QR takes them to the order's card.
+2. Filament: add a spool (PLA Black, 300 g, alert at 150 g) and a printer; set Material usage for a
+   product to PLA / Black / 20 g. Store settings: turn on *Take filament off…*.
+3. Place a COD order of 8 and confirm it. On Production: assign the printer and spool, then press
+   *Printing →*: the order is *Printing*, the spool shows 140 g and one "Low filament" email arrives.
+   Drag the card through Finishing, QC and Packed: the order is *Ready for shipment*.
+4. *Job sheets A5*: check the QR code, the personalisation in large type and that there are no prices.
+5. Order page → *Create shipment · Delhivery* (staging account): AWB, *Courier label (PDF)* and the
+   pickup date appear. Pressing it again isn't offered.
+6. Orders: tick two orders → *Print labels* (one PDF). *Mark shipped from AWB list* with
+   `SO-…,DTDC,123456`: the order is shipped and the customer emailed. Download the Tally CSV and import
+   it into a test company.
+7. Message templates → *Shipped · Email*: write a custom opening with `{{courier}}`, save, ship an
+   order: the email uses it and still has the tracking button. Try `{{nope}}`: it can't be saved.
+8. Turn on analytics, accept cookies in a private window, open a product and search for "zzz":
+   Analytics shows the view and the search with no results.
+9. Repeat 3, 6 and 8 at 375 px wide.
+
 ## 4. Environment variables (shop)
 
 All documented in `.env.example`. ★ = secret.
@@ -670,7 +805,9 @@ All documented in `.env.example`. ★ = secret.
 | `RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET` ★ | online payments | Razorpay API keys |
 | `RAZORPAY_WEBHOOK_SECRET` ★ | online payments | Webhook signature secret |
 | `DELHIVERY_API_TOKEN` ★ / `DELHIVERY_API_BASE` / `DELHIVERY_WEBHOOK_SECRET` ★ | Delhivery | Live tracking (and optional scan-push webhook) |
-| `SHIPROCKET_EMAIL` / `SHIPROCKET_PASSWORD` ★ / `SHIPROCKET_PICKUP_LOCATION` / `SHIPROCKET_PICKUP_PINCODE` | optional | Shiprocket API user |
+| `SHIPROCKET_EMAIL` / `SHIPROCKET_PASSWORD` ★ / `SHIPROCKET_PICKUP_LOCATION` / `SHIPROCKET_PICKUP_PINCODE` | optional | Shiprocket API user (rates, bookings, labels, pickups) |
+| `SHIPROCKET_API_BASE` | testing only | Point Shiprocket calls at a mock; empty in production |
+| `DELHIVERY_PICKUP_LOCATION` / `DELHIVERY_SHIPPING_MODE` | optional | Phase 6: warehouse name registered in Delhivery One (with `DELHIVERY_API_TOKEN` turns on Delhivery bookings, labels and pickups); `Surface` (default) or `Express` |
 | `WHATSAPP_ACCESS_TOKEN` ★ / `WHATSAPP_PHONE_NUMBER_ID` / `WHATSAPP_API_BASE` / `WHATSAPP_TEMPLATE_LANGUAGE` | optional | WhatsApp Cloud API (COD confirmation, one-time codes, cart reminders) |
 | `WHATSAPP_TEMPLATE_COD_CONFIRM` / `WHATSAPP_TEMPLATE_OTP` / `WHATSAPP_TEMPLATE_CART_REMINDER` | optional | Approved template names (empty = don't use WhatsApp for it) |
 | `WHATSAPP_TEMPLATE_ORDER_CONFIRMED` / `_ORDER_PRINTING` / `_ORDER_PHOTO` / `_ORDER_SHIPPED` / `_ORDER_OUT_FOR_DELIVERY` / `_ORDER_DELIVERED` / `_REVIEW_REQUEST` | optional | Phase 4 WhatsApp order updates and review requests (see §3.12); empty = email instead |
@@ -755,8 +892,15 @@ it repairs them.
 - `supabase/tests/phase5.test.sql` — RLS and grants on the Phase 5 tables and functions, points earned
   once, redeemed under a lock and restored once, proportional reversal, FIFO expiry, non-negative
   adjustments, referrals (first order, self by phone, one per friend, voided on cancellation).
+- `src/shop/lib/phase6.test.ts`: production stages ↔ order status, due dates and filters, board
+  order, personalisation lines, affected products, grams; AWB sheet parsing; Tally rows (GST split,
+  place of supply, fees SAC, India dates); template validation, escaping, links, fallback errors,
+  WhatsApp variable order and numbering; search phrase cleaning.
+- `supabase/tests/phase6.test.sql`: RLS and grants on the Phase 6 tables and functions, role / stage /
+  event / channel checks, filament taken once per item under a lock, never below zero, one low
+  alert, adjustments, analytics and pruning.
 - `src/shop/server/server.test.ts` — scrypt hashing, Razorpay checkout & webhook signatures,
-  invoice amount-in-words, delivery estimates, role permissions (incl. `quotes` for pay links).
+  invoice amount-in-words, delivery estimates, role permissions (incl. `quotes` for pay links and the Phase 6 production role).
 - The SQL functions were exercised against PostgreSQL 16 (idempotent checkout, out-of-stock
   rollback, coupon limits, idempotent payment, single invoice number, single stock release,
   negative-stock guard).

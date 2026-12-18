@@ -1,4 +1,6 @@
 import { authorised } from "@/lib/http";
+import { getSettings } from "@/shop/server/settings";
+import { pruneEvents } from "@/shop/server/analytics";
 import { sendCartReminders } from "@/shop/server/cart-recovery";
 import { sweepCodConfirmations } from "@/shop/server/cod-confirm";
 import { expireCustomPrints } from "@/shop/server/custom-print";
@@ -37,6 +39,8 @@ export async function GET(req: Request) {
   const reminders = await sendDueReminders().catch((e) => ({ error: e instanceof Error ? e.message : "reminders failed" }));
   const loyaltyExpired = await expirePoints().catch((e) => ({ error: e instanceof Error ? e.message : "points expiry failed" }));
   const referrals = await processReferralRewards().catch((e) => ({ error: e instanceof Error ? e.message : "referral rewards failed" }));
+  // Phase 6: analytics events are kept only for the retention period.
+  const eventsPruned = await getSettings().then((st) => pruneEvents(st.production.analyticsRetentionDays)).catch((e) => ({ error: e instanceof Error ? e.message : "events prune failed" }));
   const tracking = await syncActiveDelhivery().catch((e) => ({ error: e instanceof Error ? e.message : "tracking sync failed" }));
   await Promise.all([
     db().from("shop_customer_sessions").delete().lt("expires_at", now),
@@ -48,5 +52,5 @@ export async function GET(req: Request) {
     db().from("shop_login_codes").delete().lt("expires_at", new Date(Date.now() - 86_400_000).toISOString()), // one-time codes, a day after expiry
     db().from("shop_pincode_cache").delete().lt("fetched_at", new Date(Date.now() - 60 * 86_400_000).toISOString()),
   ]);
-  return json({ ok: true, ...orders, tracking, customPrints, codConfirm, cartReminders, reviewRequests, reminders, loyaltyExpired, referrals });
+  return json({ ok: true, ...orders, tracking, customPrints, codConfirm, cartReminders, reviewRequests, reminders, loyaltyExpired, referrals, eventsPruned });
 }

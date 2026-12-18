@@ -5,7 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useState, useTransition, type ReactNode } from "react";
 import {
   Link2,
-  BarChart3, Boxes, FolderTree, Image as ImageIcon, Layers, BellRing, LoaderCircle, LogOut, Menu, MessageSquare, MessageSquareText, Package, Factory, Disc3, PartyPopper, Sparkles, Percent, RotateCcw, Settings, ShoppingCart, Users, UserCog, Warehouse, X,
+  BarChart3, Boxes, FolderTree, Image as ImageIcon, Layers, BellRing, LoaderCircle, LogOut, Menu, MessageSquare, MessageSquareText, Package, Factory, Disc3, LineChart, PartyPopper, Sparkles, Percent, RotateCcw, Settings, ShoppingCart, Users, UserCog, Warehouse, X,
 } from "lucide-react";
 import { shopHref } from "@/shop/config";
 import type { ActionResult } from "@/shop/server/admin/action";
@@ -28,6 +28,7 @@ const NAV = [
   { href: "/pay-links", label: "Pay links", icon: Link2, perm: "quotes" },
   { href: "/content", label: "Homepage & content", icon: ImageIcon, perm: "content" },
   { href: "/reviews", label: "Reviews", icon: MessageSquare, perm: "reviews" },
+  { href: "/analytics", label: "Analytics", icon: LineChart, perm: "analytics" },
   { href: "/messages", label: "Message templates", icon: MessageSquareText, perm: "templates" },
   { href: "/team", label: "Team & roles", icon: UserCog, perm: "team" },
   { href: "/settings", label: "Store settings", icon: Settings, perm: "settings" },

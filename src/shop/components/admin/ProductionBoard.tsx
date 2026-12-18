@@ -95,7 +95,7 @@ function Card({ c, options, canOpenOrders, focused, onMove, pending }: { c: Boar
       </div>
       {open && (
         <div className="mt-2 space-y-2 border-t border-line pt-2 text-xs">
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid gap-2">
             <label className="block">Priority
               <select className="input mt-0.5 h-8 py-0 text-xs" defaultValue={c.priority} onChange={(e) => a.run(() => cardDetailsAction(c.id, { priority: e.target.value }))}>
                 {PRIORITIES.map((p) => <option key={p} value={p}>{p}</option>)}
@@ -108,7 +108,7 @@ function Card({ c, options, canOpenOrders, focused, onMove, pending }: { c: Boar
           {c.items.map((i) => (
             <fieldset key={i.id} className="rounded-lg border border-line p-2">
               <legend className="px-1 font-semibold">{i.name}</legend>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid gap-2">
                 <label className="block"><span className="inline-flex items-center gap-1"><Printer className="h-3 w-3" aria-hidden="true" /> Printer</span>
                   <select className="input mt-0.5 h-8 py-0 text-xs" defaultValue={i.printerId ?? ""} onChange={(e) => a.run(() => assignItemAction(i.id, { printerId: e.target.value || null }))}>
                     <option value="">—</option>

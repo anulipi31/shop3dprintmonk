@@ -13,6 +13,8 @@ const GA_ID = process.env.NEXT_PUBLIC_GA_ID;
  */
 export function Analytics() {
   const [consent, setConsent] = useState<"granted" | "denied" | null | "unknown">("unknown");
+  // The shop's own (first-party) analytics also needs consent: its layout adds this meta tag when on.
+  const [firstParty, setFirstParty] = useState(false);
 
   useEffect(() => {
     let stored: string | null = null;
@@ -21,6 +23,7 @@ export function Analytics() {
     } catch {}
     // eslint-disable-next-line react-hooks/set-state-in-effect -- reading browser-only storage after mount
     setConsent(stored === "granted" || stored === "denied" ? stored : null);
+    setFirstParty(!!document.querySelector('meta[name="pm-first-party-analytics"]'));
   }, []);
 
   useEffect(() => {
@@ -38,7 +41,7 @@ export function Analytics() {
     return () => document.removeEventListener("click", onClick);
   }, []);
 
-  if (!GA_ID) return null;
+  if (!GA_ID && !firstParty) return null;
 
   const choose = (value: "granted" | "denied") => {
     try {
@@ -49,7 +52,7 @@ export function Analytics() {
 
   return (
     <>
-      {consent === "granted" && (
+      {consent === "granted" && GA_ID && (
         <>
           <Script src={`https://www.googletagmanager.com/gtag/js?id=${GA_ID}`} strategy="afterInteractive" />
           <Script id="ga4" strategy="afterInteractive">

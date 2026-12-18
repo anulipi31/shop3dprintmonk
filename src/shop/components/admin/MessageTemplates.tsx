@@ -29,7 +29,7 @@ export function MessageTemplates({ saved, configured }: { saved: SavedTemplate[]
                     <p className="font-semibold">{d.label}</p>
                     <div className="mt-1 flex flex-wrap gap-1">
                       {(["email", "whatsapp", "sms"] as const).filter((c) => d[c]).map((c) => (
-                        <button key={c} type="button" onClick={() => setSel({ key: d.key, channel: c })} aria-pressed={sel.key === d.key && sel.channel === c}
+                        <button key={c} type="button" onClick={() => setSel({ key: d.key, channel: c })} aria-pressed={sel.key === d.key && sel.channel === c} aria-label={`${d.label} — ${CH_LABEL[c]}${savedFor(d.key, c) ? " (custom)" : ""}`}
                           className={`rounded-full border px-2 py-0.5 text-xs ${sel.key === d.key && sel.channel === c ? "border-ink-900 bg-ink-900 text-white" : "border-line"}`}>
                           {CH_LABEL[c]}{savedFor(d.key, c) ? " ✎" : ""}
                         </button>
