@@ -22,7 +22,7 @@ const csp = [
   `connect-src 'self' ${supabaseOrigin} https://*.razorpay.com https://www.google-analytics.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com`,
   "frame-src https://*.razorpay.com https://www.google.com https://maps.google.com",
   "worker-src 'self' blob:",
-  "media-src 'self' blob:",
+  `media-src 'self' blob: ${supabaseOrigin}`,
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",

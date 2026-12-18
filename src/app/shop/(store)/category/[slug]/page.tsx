@@ -3,7 +3,10 @@ import { notFound } from "next/navigation";
 import { CatalogView, type SearchParams } from "@/shop/components/CatalogView";
 import { shopHref } from "@/shop/config";
 import { shopMetadata } from "@/shop/seo";
+import Link from "next/link";
+import { Gift } from "lucide-react";
 import { categoryScope, getCategoryBySlug } from "@/shop/server/catalog";
+import { getSettings } from "@/shop/server/settings";
 
 type Props = { params: Promise<{ slug: string }>; searchParams: Promise<SearchParams> };
 
@@ -19,6 +22,8 @@ export default async function CategoryPage({ params, searchParams }: Props) {
   if (!found) notFound();
   const { category: c, parent } = found;
   const siblings = parent ? parent.children : c.children;
+  // Personalised Gifts (and any other gift category) links to the gift finder when it's switched on.
+  const giftLink = /gift/i.test(`${c.slug} ${c.name} ${parent?.slug ?? ""}`) && (await getSettings()).storefront.giftFinderEnabled;
   return (
     <CatalogView
       eyebrow={parent?.name ?? "Category"}
@@ -27,6 +32,7 @@ export default async function CategoryPage({ params, searchParams }: Props) {
       crumbs={[{ name: "Shop", path: "/" }, ...(parent ? [{ name: parent.name, path: `/category/${parent.slug}` }] : []), { name: c.name, path: `/category/${c.slug}` }]}
       path={`/category/${c.slug}`}
       searchParams={await searchParams}
+      intro={giftLink ? <Link href={shopHref("/gift-finder")} className="inline-flex items-center gap-1.5 font-semibold text-accent-ink underline"><Gift className="h-4 w-4" aria-hidden="true" /> Not sure what to pick? Try the gift finder</Link> : undefined}
       scope={{ categoryIds: categoryScope(c) }}
       categoriesNav={[
         ...(parent ? [{ slug: parent.slug, name: `All ${parent.name}`, href: shopHref(`/category/${parent.slug}`), active: false }] : siblings.length ? [{ slug: c.slug, name: `All ${c.name}`, href: shopHref(`/category/${c.slug}`), active: true }] : []),

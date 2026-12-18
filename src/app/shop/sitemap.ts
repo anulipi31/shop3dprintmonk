@@ -2,6 +2,7 @@ import type { MetadataRoute } from "next";
 import { shopUrl } from "@/shop/config";
 import { POLICY_PAGES } from "@/shop/lib/settings-schema";
 import { db, shopConfigured } from "@/shop/server/db";
+import { getSettings } from "@/shop/server/settings";
 
 export const revalidate = 3600;
 
@@ -14,6 +15,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     ...Object.keys(POLICY_PAGES).map((p) => ({ url: shopUrl(`/policies/${p}`), changeFrequency: "yearly" as const, priority: 0.2 })),
   ];
   if (!shopConfigured()) return out;
+  if ((await getSettings().catch(() => null))?.storefront.giftFinderEnabled) out.push({ url: shopUrl("/gift-finder"), lastModified: now, changeFrequency: "weekly", priority: 0.6 });
   const [{ data: products }, { data: cats }, { data: cols }] = await Promise.all([
     db().from("shop_products").select("slug, updated_at, publish_at").eq("status", "active").limit(5000),
     db().from("shop_categories").select("slug").eq("is_active", true),

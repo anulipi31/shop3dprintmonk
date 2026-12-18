@@ -1,5 +1,6 @@
 import type { CustomizationInput, CustomizationOption } from "./types";
 import { round2 } from "./money";
+import { parsePreview } from "./preview";
 
 /**
  * Validates a customer's customisation choices against the product's options and
@@ -58,7 +59,10 @@ export function parseCustomizationOptions(raw: unknown): CustomizationOption[] {
   const out: CustomizationOption[] = [];
   for (const o of raw) {
     if (!o || typeof o !== "object" || typeof o.id !== "string" || typeof o.label !== "string") continue;
-    if (o.type === "text") out.push({ id: o.id, label: o.label, type: "text", required: !!o.required, maxLength: Math.min(Number(o.maxLength) || 40, 500), placeholder: o.placeholder, priceDelta: Number(o.priceDelta) || 0, help: o.help });
+    if (o.type === "text") {
+      const preview = parsePreview(o.preview);
+      out.push({ id: o.id, label: o.label, type: "text", required: !!o.required, maxLength: Math.min(Number(o.maxLength) || 40, 500), placeholder: o.placeholder, priceDelta: Number(o.priceDelta) || 0, help: o.help, ...(preview ? { preview } : {}) });
+    }
     else if (o.type === "select" && Array.isArray(o.choices))
       out.push({ id: o.id, label: o.label, type: "select", required: !!o.required, help: o.help, choices: o.choices.filter((c: { label?: unknown }) => typeof c?.label === "string").map((c: { label: string; priceDelta?: unknown }) => ({ label: c.label, priceDelta: Number(c.priceDelta) || 0 })) });
     else if (o.type === "checkbox") out.push({ id: o.id, label: o.label, type: "checkbox", required: false, priceDelta: Number(o.priceDelta) || 0, help: o.help });

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState, useTransition, type ReactNode } from "react";
 import {
-  BarChart3, Boxes, FolderTree, Image as ImageIcon, LoaderCircle, LogOut, Menu, MessageSquare, Package, Percent, Settings, ShoppingCart, Users, UserCog, Warehouse, X,
+  BarChart3, Boxes, FolderTree, Image as ImageIcon, Layers, LoaderCircle, LogOut, Menu, MessageSquare, Package, Percent, Settings, ShoppingCart, Users, UserCog, Warehouse, X,
 } from "lucide-react";
 import { shopHref } from "@/shop/config";
 import type { ActionResult } from "@/shop/server/admin/action";
@@ -17,6 +17,7 @@ const NAV = [
   { href: "/inventory", label: "Inventory", icon: Warehouse, perm: "inventory" },
   { href: "/customers", label: "Customers", icon: Users, perm: "customers" },
   { href: "/discounts", label: "Discounts", icon: Percent, perm: "discounts" },
+  { href: "/bundles", label: "Bundles", icon: Layers, perm: "discounts" },
   { href: "/content", label: "Homepage & content", icon: ImageIcon, perm: "content" },
   { href: "/reviews", label: "Reviews", icon: MessageSquare, perm: "reviews" },
   { href: "/team", label: "Team & roles", icon: UserCog, perm: "team" },

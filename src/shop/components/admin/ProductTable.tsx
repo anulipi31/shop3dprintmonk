@@ -63,7 +63,7 @@ export function ProductTable({ rows }: { rows: ProductRow[] }) {
                 <td className="p-3">
                   <Link href={shopHref(`/admin/products/${r.id}`)} className="flex items-center gap-3 font-semibold hover:text-accent-ink">
                     <span className="relative h-11 w-11 shrink-0 overflow-hidden rounded-lg border border-line">{r.image ? <Image src={r.image} alt="" fill sizes="44px" className="object-cover" /> : <ProductPlaceholder name={r.name} className="h-full w-full" />}</span>
-                    <span>{r.name}<span className="block text-xs font-normal text-muted">{r.variants} variant{r.variants === 1 ? "" : "s"}{r.isFeatured ? " · Featured" : ""}{r.isBestseller ? " · Bestseller" : ""}</span></span>
+                    <span>{r.name}<span className="block text-xs font-normal text-muted">{r.variants} variant{r.variants === 1 ? "" : "s"}{r.isFeatured ? " · Featured" : ""}{r.isBestseller ? " · Bestseller" : ""}{!r.image && <span className="mt-0.5 block font-semibold text-amber-800">No photos – shows a placeholder</span>}</span></span>
                   </Link>
                 </td>
                 <td className="p-3">

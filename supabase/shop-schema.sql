@@ -992,7 +992,7 @@ end $$;
 -- Uploads happen only from the admin dashboard (server-side, validated).
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values ('shop-media', 'shop-media', true, 52428800,
-        array['image/jpeg', 'image/png', 'image/webp', 'image/avif', 'model/stl', 'application/octet-stream', 'model/3mf', 'text/plain'])
+        array['image/jpeg', 'image/png', 'image/webp', 'image/avif', 'model/stl', 'application/octet-stream', 'model/3mf', 'text/plain', 'video/mp4', 'video/webm'])
 on conflict (id) do update set public = true, file_size_limit = excluded.file_size_limit, allowed_mime_types = excluded.allowed_mime_types;
 
 -- ── v2: courier tracking (Delhivery) — safe to re-run ──────────────────────
@@ -1091,6 +1091,91 @@ begin
   returning id into new_id;
   return new_id;
 end $$;
+
+-- ── v3: product presentation and discovery (Phase 1) — safe to re-run ─────
+
+-- Product videos and printing timelapses (files in the shop-media bucket).
+create table if not exists public.shop_product_media (
+  id            uuid primary key default gen_random_uuid(),
+  product_id    uuid not null references public.shop_products (id) on delete cascade,
+  kind          text not null check (kind in ('video', 'timelapse')),
+  url           text not null,
+  storage_path  text,
+  poster_url    text,
+  poster_path   text,
+  title         text,
+  sort_order    integer not null default 0,
+  created_at    timestamptz not null default now()
+);
+create index if not exists shop_product_media_product_idx on public.shop_product_media (product_id, sort_order);
+
+-- Per-variant size: dimensions for "Compare sizes" and an optional size-reference photo.
+alter table public.shop_variants add column if not exists length_mm numeric(10, 2);
+alter table public.shop_variants add column if not exists width_mm numeric(10, 2);
+alter table public.shop_variants add column if not exists height_mm numeric(10, 2);
+alter table public.shop_variants add column if not exists size_reference_url text;
+
+-- Colour swatches per option value: { "Black": { "hex": "#111111" }, "Marble": { "imageUrl": "https://…" } }
+alter table public.shop_products add column if not exists option_swatches jsonb not null default '{}'::jsonb;
+-- Gift finder tags.
+alter table public.shop_products add column if not exists gift_recipients text[] not null default '{}';
+alter table public.shop_products add column if not exists gift_occasions text[] not null default '{}';
+create index if not exists shop_products_gift_recipients_idx on public.shop_products using gin (gift_recipients);
+create index if not exists shop_products_gift_occasions_idx on public.shop_products using gin (gift_occasions);
+
+-- "Frequently bought together" bundles: 2–5 variants and a discount (₹ per bundle or % of the bundle).
+create table if not exists public.shop_bundles (
+  id              uuid primary key default gen_random_uuid(),
+  name            text not null,
+  description     text,
+  discount_type   text not null check (discount_type in ('percent', 'fixed')),
+  discount_value  numeric(12, 2) not null check (discount_value >= 0),
+  is_active       boolean not null default true,
+  sort_order      integer not null default 0,
+  created_at      timestamptz not null default now(),
+  updated_at      timestamptz not null default now(),
+  constraint shop_bundles_percent_check check (discount_type <> 'percent' or discount_value <= 90)
+);
+create table if not exists public.shop_bundle_items (
+  id          uuid primary key default gen_random_uuid(),
+  bundle_id   uuid not null references public.shop_bundles (id) on delete cascade,
+  variant_id  uuid not null references public.shop_variants (id) on delete cascade,
+  quantity    integer not null default 1 check (quantity between 1 and 10),
+  sort_order  integer not null default 0,
+  unique (bundle_id, variant_id)
+);
+create index if not exists shop_bundle_items_variant_idx on public.shop_bundle_items (variant_id);
+
+do $$
+declare t text;
+begin
+  foreach t in array array['shop_product_media', 'shop_bundles', 'shop_bundle_items'] loop
+    execute format('alter table public.%I enable row level security', t);
+  end loop;
+end $$;
+
+-- "Customers also bought": products that appear in the same (non-cancelled) orders in the last year.
+create or replace function public.shop_also_bought(p_product_id uuid, p_limit integer default 8)
+returns table (product_id uuid, together integer)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select oi2.product_id, count(distinct oi2.order_id)::integer as together
+    from shop_order_items oi1
+    join shop_orders o on o.id = oi1.order_id
+                      and o.status not in ('pending_payment', 'cancelled', 'refunded')
+                      and o.created_at > now() - interval '365 days'
+    join shop_order_items oi2 on oi2.order_id = oi1.order_id
+                             and oi2.product_id is not null
+                             and oi2.product_id <> p_product_id
+    join shop_products p on p.id = oi2.product_id and p.status = 'active'
+   where oi1.product_id = p_product_id
+   group by oi2.product_id
+   order by together desc, oi2.product_id
+   limit least(greatest(coalesce(p_limit, 8), 1), 24);
+$$;
 
 -- ── Lock down shop functions (keep this block LAST) ─────────────────────────
 -- Every shop_* function is server-only: the Next.js server calls them with the

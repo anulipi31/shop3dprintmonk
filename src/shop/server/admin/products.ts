@@ -4,6 +4,8 @@ import { slugify } from "@/shop/lib/slug";
 import { csvObjects, toCsv } from "@/shop/lib/csv";
 import { db, must, ShopError } from "../db";
 import { isStorageUrl, optionalStorageUrl, storageUrlSchema } from "@/shop/lib/url";
+import { isVideoUrl } from "@/shop/lib/media";
+import { PREVIEW_FONTS } from "@/shop/lib/types";
 
 /** Validation for the admin product editor. Prices, stock and SKUs are checked here on the server. */
 const money = z.coerce.number().min(0).max(10_000_000);
@@ -11,9 +13,26 @@ const optMoney = z.union([z.literal(""), z.null(), z.coerce.number().min(0).max(
 const optNum = z.union([z.literal(""), z.null(), z.coerce.number().min(0).max(1_000_000)]).transform((v) => (v === "" || v == null ? null : Number(v)));
 const text = (max: number) => z.string().trim().max(max).nullable().optional().transform((v) => (v ? v : null));
 
+/** Live-preview box for a text option (visual only). Re-validated with parsePreview on read. */
+const previewSchema = z
+  .object({
+    image: z.coerce.number().int().min(0).max(19),
+    x: z.coerce.number().min(0).max(99),
+    y: z.coerce.number().min(0).max(99),
+    w: z.coerce.number().min(1).max(100),
+    h: z.coerce.number().min(1).max(100),
+    font: z.enum(PREVIEW_FONTS),
+    color: z.string().regex(/^#[0-9a-fA-F]{6}$/, "Colour must be a hex value like #1a1a1a"),
+    maxSize: z.coerce.number().min(2).max(50),
+  })
+  .transform((p) => ({ ...p, w: Math.min(p.w, 100 - p.x), h: Math.min(p.h, 100 - p.y) }));
+
+const optDim = z.union([z.literal(""), z.null(), z.coerce.number().min(0).max(100_000)]).transform((v) => (v === "" || v == null ? null : Number(v)));
+const tagList = z.array(z.string().trim().min(1).max(40)).max(20).default([]);
+
 const customizationSchema = z.array(
   z.discriminatedUnion("type", [
-    z.object({ id: z.string().regex(/^[a-z0-9_]{1,30}$/), label: z.string().trim().min(1).max(80), type: z.literal("text"), required: z.boolean(), maxLength: z.coerce.number().int().min(1).max(500), placeholder: z.string().max(80).optional(), priceDelta: z.coerce.number().min(0).max(100000), help: z.string().max(200).optional() }),
+    z.object({ id: z.string().regex(/^[a-z0-9_]{1,30}$/), label: z.string().trim().min(1).max(80), type: z.literal("text"), required: z.boolean(), maxLength: z.coerce.number().int().min(1).max(500), placeholder: z.string().max(80).optional(), priceDelta: z.coerce.number().min(0).max(100000), help: z.string().max(200).optional(), preview: previewSchema.optional() }),
     z.object({ id: z.string().regex(/^[a-z0-9_]{1,30}$/), label: z.string().trim().min(1).max(80), type: z.literal("select"), required: z.boolean(), choices: z.array(z.object({ label: z.string().trim().min(1).max(60), priceDelta: z.coerce.number().min(0).max(100000) })).min(1).max(30), help: z.string().max(200).optional() }),
     z.object({ id: z.string().regex(/^[a-z0-9_]{1,30}$/), label: z.string().trim().min(1).max(80), type: z.literal("checkbox"), required: z.literal(false).default(false), priceDelta: z.coerce.number().min(0).max(100000), help: z.string().max(200).optional() }),
   ]),
@@ -64,11 +83,35 @@ export const productInputSchema = z
           lowStockThreshold: z.coerce.number().int().min(0).max(100000).default(5),
           weightG: optNum,
           isActive: z.boolean().default(true),
+          lengthMm: optDim,
+          widthMm: optDim,
+          heightMm: optDim,
+          sizeReferenceUrl: optionalStorageUrl,
         }),
       )
       .min(1, "Add at least one variant (price & stock)")
       .max(100),
     collectionIds: z.array(z.uuid()).max(50).default([]),
+    media: z
+      .array(
+        z.object({
+          id: z.uuid().optional().nullable(),
+          kind: z.enum(["video", "timelapse"]),
+          url: z.string().trim().max(1000).refine((u) => isStorageUrl(u) && isVideoUrl(u), "Upload the video in the admin (MP4 or WebM stored in the shop's storage)"),
+          storagePath: z.string().max(300).nullable().optional(),
+          posterUrl: optionalStorageUrl,
+          posterPath: z.string().max(300).nullable().optional(),
+          title: text(120),
+        }),
+      )
+      .max(6, "Add at most 6 videos")
+      .default([]),
+    swatches: z
+      .record(z.string().trim().min(1).max(60), z.object({ hex: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(), imageUrl: storageUrlSchema.optional() }))
+      .default({})
+      .transform((r) => Object.fromEntries(Object.entries(r).filter(([, v]) => v.hex || v.imageUrl).slice(0, 100))),
+    giftRecipients: tagList,
+    giftOccasions: tagList,
   })
   .superRefine((p, ctx) => {
     const skus = new Set<string>();
@@ -98,6 +141,7 @@ export async function saveProduct(raw: unknown, adminId: string) {
     print_technology: p.printTechnology, material: p.material, finish: p.finish, colors: p.colors, length_mm: p.lengthMm, width_mm: p.widthMm, height_mm: p.heightMm,
     weight_g: p.weightG, hsn_code: p.hsnCode, gst_rate: p.gstRate, specifications: p.specifications, customization: p.customization, lead_time_days: p.leadTimeDays,
     is_featured: p.isFeatured, is_bestseller: p.isBestseller, is_new: p.isNew, tags: p.tags, model_url: p.modelUrl, seo_title: p.seoTitle, seo_description: p.seoDescription,
+    option_swatches: p.swatches, gift_recipients: p.giftRecipients, gift_occasions: p.giftOccasions,
   };
   const saved = p.id
     ? await db().from("shop_products").update(row).eq("id", p.id).select("id").single()
@@ -120,13 +164,27 @@ export async function saveProduct(raw: unknown, adminId: string) {
     else must(await db().from("shop_product_images").insert(r), "image");
   }
 
+  // ── Videos / timelapses (order = array order; removed files are deleted from storage) ──
+  const { data: oldMedia } = await db().from("shop_product_media").select("id, storage_path, poster_path").eq("product_id", productId);
+  const keepM = new Set(p.media.map((m) => m.id).filter(Boolean));
+  const stillUsed = new Set(p.media.flatMap((m) => [m.storagePath, m.posterPath]).filter(Boolean));
+  const removedM = (oldMedia ?? []).filter((m) => !keepM.has(m.id));
+  const orphaned = (oldMedia ?? []).flatMap((m) => (keepM.has(m.id) ? [m.poster_path] : [m.storage_path, m.poster_path])).filter((x): x is string => !!x && !stillUsed.has(x));
+  if (removedM.length) await db().from("shop_product_media").delete().in("id", removedM.map((m) => m.id));
+  for (const [n, m] of p.media.entries()) {
+    const r = { product_id: productId, kind: m.kind, url: m.url, storage_path: m.storagePath ?? null, poster_url: m.posterUrl, poster_path: m.posterUrl ? (m.posterPath ?? null) : null, title: m.title, sort_order: n };
+    if (m.id && (oldMedia ?? []).some((o) => o.id === m.id)) must(await db().from("shop_product_media").update(r).eq("id", m.id).eq("product_id", productId), "video");
+    else must(await db().from("shop_product_media").insert(r), "video");
+  }
+  if (orphaned.length) await db().storage.from("shop-media").remove(orphaned);
+
   // ── Variants (stock changes are recorded as inventory adjustments) ─────
   const { data: oldVariants } = await db().from("shop_variants").select("id, stock").eq("product_id", productId);
   const oldById = new Map((oldVariants ?? []).map((v) => [v.id, v]));
   const keepV = new Set(p.variants.map((v) => v.id).filter(Boolean));
   for (const old of oldVariants ?? []) if (!keepV.has(old.id)) await db().from("shop_variants").delete().eq("id", old.id);
   for (const [n, v] of p.variants.entries()) {
-    const r = { product_id: productId, sku: v.sku, title: v.title, options: v.options, price: v.price, sale_price: v.salePrice, track_inventory: v.trackInventory, low_stock_threshold: v.lowStockThreshold, weight_g: v.weightG, is_active: v.isActive, sort_order: n };
+    const r = { product_id: productId, sku: v.sku, title: v.title, options: v.options, price: v.price, sale_price: v.salePrice, track_inventory: v.trackInventory, low_stock_threshold: v.lowStockThreshold, weight_g: v.weightG, is_active: v.isActive, sort_order: n, length_mm: v.lengthMm, width_mm: v.widthMm, height_mm: v.heightMm, size_reference_url: v.sizeReferenceUrl };
     if (v.id && oldById.has(v.id)) {
       const res = await db().from("shop_variants").update(r).eq("id", v.id);
       if (res.error?.code === "23505") throw new ShopError(`SKU ${v.sku} is already used by another product.`, 409, "sku");
@@ -156,8 +214,9 @@ export async function deleteOrArchiveProduct(id: string) {
     return "archived" as const;
   }
   const { data: imgs } = await db().from("shop_product_images").select("storage_path").eq("product_id", id);
+  const { data: media } = await db().from("shop_product_media").select("storage_path, poster_path").eq("product_id", id);
   must(await db().from("shop_products").delete().eq("id", id), "delete");
-  const paths = (imgs ?? []).map((i) => i.storage_path).filter(Boolean) as string[];
+  const paths = [...(imgs ?? []).map((i) => i.storage_path), ...(media ?? []).flatMap((m) => [m.storage_path, m.poster_path])].filter(Boolean) as string[];
   if (paths.length) await db().storage.from("shop-media").remove(paths);
   return "deleted" as const;
 }

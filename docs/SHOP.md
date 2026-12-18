@@ -14,7 +14,7 @@ The Shop is a full ecommerce application built into this Next.js project. It is 
 | Area | Features |
 | --- | --- |
 | **Storefront** | Homepage driven by the admin (hero slides, promo banners, category tiles, featured, bestsellers, new arrivals, collections, newsletter). Catalogue with categories and subcategories, full-text search with live suggestions, filters (price, stock, sale, material, FDM/SLA), sorting (relevance, popularity, newest, price, rating), pagination, quick view, wishlist, related products. |
-| **Product page** | Gallery with thumbnails, optional interactive **3D model viewer** (STL/OBJ/3MF, reuses the site's viewer), variants (size, colour, material…), stock status, quantity, Add to cart / Buy now, **personalisation options** (text, choices, add-ons with surcharges), PIN-code delivery-date check, specifications (material, finish, technology, dimensions, weight, lead time, HSN), reviews with rating distribution, structured data (Product, Offer, AggregateRating, BreadcrumbList). |
+| **Product page** | Gallery with thumbnails, **videos and printing timelapses**, optional interactive **3D model viewer** (STL/OBJ/3MF, reuses the site's viewer), colour swatches, size comparison, live personalisation preview, "Frequently bought together" bundles, "Customers also bought", recently viewed (see §3.9), variants (size, colour, material…), stock status, quantity, Add to cart / Buy now, **personalisation options** (text, choices, add-ons with surcharges), PIN-code delivery-date check, specifications (material, finish, technology, dimensions, weight, lead time, HSN), reviews with rating distribution, structured data (Product, Offer, AggregateRating, BreadcrumbList). |
 | **Cart** | Server-side cart for guests (cookie) and customers (follows them across devices; guest cart merges at sign-in), quantity updates, save for later, coupon codes, free-shipping progress, GST shown, live stock checks. |
 | **Checkout** | Contact → shipping address → billing / GSTIN → delivery method with dates → payment (Razorpay, COD, or partial COD: part online, rest on delivery) → review. Guest checkout or account, optional account creation, saved addresses, Indian mobile / PIN / GSTIN validation (incl. GSTIN checksum), CGST+SGST vs IGST by place of supply, COD rules (fee, max value, PIN serviceability, no COD for personalised items). |
 | **Orders** | Confirmation page & emails, secret order links for guests, status timeline, shipment tracking links, GST invoice (print / save as PDF / download), retry payment, customer cancellation (with automatic refund), buy again. |
@@ -286,6 +286,45 @@ are logged under the reason `adjustment`.
 **5. Check** that the dashboard shows ₹0 revenue and no orders, the storefront shows only real
 products, and the test coupons are rejected at checkout.
 
+### 3.9 Product presentation & discovery
+
+Everything here is switched in **Admin → Store settings → Storefront features**. None of it needs an
+outside service or a new environment variable. Run the latest `supabase/shop-schema.sql` once (it is
+idempotent) to add the tables/columns below.
+
+| Feature | Default | Where it's set up | What shoppers see |
+| --- | --- | --- | --- |
+| **Product videos & printing timelapse** | always on (when a product has one) | Product editor → *Videos & printing timelapse* | Extra gallery items with a play / "Print" badge. Videos are muted, load nothing until chosen (`preload="none"`), play on mouse hover and otherwise only when the shopper presses play. Never autoplay with sound. |
+| **"No photos" warning** | always on | Product editor and product list | Admin-only: "No photos – shows a placeholder". |
+| **Live personalisation preview** | on (`personalisationPreview`) | Product editor → Personalisation → text option → *Show a live preview* (photo, box position %, font, colour, max size) | The typed text drawn over the product photo (SVG). Visual only: the order stores the validated text. |
+| **Size reference & compare sizes** | always on (when filled in) | Product editor → variants → *Sizes & size photos per variant* (L × W × H mm, size photo) | Size of the selected option, a "See it next to everyday objects" link, and a **Compare sizes** table when ≥ 2 options have sizes. |
+| **Colour swatches** | always on | Product editor → variants → *Colour swatches* (shown for options named Colour / Color / Shade / Finish) | Round swatches (hex colour or uploaded swatch photo). The colour name stays as the screen-reader label and tooltip. Without an admin swatch, common colour names still get a built-in colour. |
+| **Frequently bought together** | **off** (`bundlesEnabled`) | **Admin → Bundles** (permission: discounts) | 2–5 items, a saving in % (max 90) or ₹ per set, one **Add all to cart** button. |
+| **Recently viewed** | on (`recentlyViewed`) | — | Last 12 products viewed, stored only on the shopper's device (`localStorage`). |
+| **Customers also bought** | on (`alsoBought`) | — | Products ordered together with this one (paid/fulfilled orders, last 365 days, cached 1 hour); topped up with same-category products. |
+| **Gift finder** (`/gift-finder`) | **off** (`giftFinderEnabled`) | Product editor → *Gift finder* tags; the recipient and occasion lists are in Store settings | Filters by recipient, occasion and budget. Linked from the homepage and any category whose name/slug contains "gift" (e.g. Personalised Gifts). Shows a 404 while switched off. |
+
+**Bundle pricing rules (server-side, in `computeTotals`)**
+
+- The saving applies only while **every** bundle item (and its quantity) is in the cart; each cart unit
+  counts towards one bundle. A % saving is taken off the bundle's value; a ₹ saving is per complete set
+  and never more than the set's value. The saving is spread over the bundle lines (so GST is right).
+- **Coupons don't stack with bundles by default** (`bundlesStackWithCoupons` off): the cart uses whichever
+  saving is bigger. If the bundle wins, the code is kept but not used, the cart says why, and it is not
+  counted as a redemption. Free-shipping codes still apply. Turn `bundlesStackWithCoupons` on to apply
+  coupons to the total after the bundle saving.
+- Products with **required personalisation can't be bundled** ("Add all" can't ask for it).
+- The order history gets an internal note with the bundle name and saving.
+
+**Video limits**: MP4 or WebM, up to **40 MB**, max 6 per product (5–20 s clips load best). The browser
+uploads straight to the `shop-media` bucket with a short-lived signed URL, then the server checks the
+file really is MP4/WebM and within the limit, and deletes it otherwise. Removing a video (or the
+product) also deletes its files. The site's CSP allows `media-src` from the Supabase origin.
+
+**Database (in `shop-schema.sql`)**: `shop_product_media`, `shop_bundles`, `shop_bundle_items` (RLS on, no
+policies — server only); `shop_variants.length_mm/width_mm/height_mm/size_reference_url`;
+`shop_products.option_swatches/gift_recipients/gift_occasions`; function `shop_also_bought` (service role only).
+
 ## 4. Environment variables (shop)
 
 All documented in `.env.example`. ★ = secret.
@@ -358,6 +397,11 @@ it repairs them.
 
 - `src/shop/lib/shop-lib.test.ts` — pricing (inclusive/exclusive GST, CGST/SGST/IGST, coupons, caps,
   free shipping, COD), mobile/GSTIN/state helpers, personalisation, CSV, checkout validation.
+- `src/shop/lib/bundles.test.ts` — bundle savings (complete sets only, % / ₹, caps, one bundle per unit)
+  and how they combine with coupons.
+- `src/shop/lib/discovery.test.ts` — preview fitting, swatches, recently viewed list, gift finder
+  filters, video type sniffing, size comparison.
+- `supabase/tests/discovery.test.sql` — RLS on every `shop_*` table, `shop_also_bought`, bundle and media constraints.
 - `src/shop/server/server.test.ts` — scrypt hashing, Razorpay checkout & webhook signatures,
   invoice amount-in-words, delivery estimates, role permissions.
 - The SQL functions were exercised against PostgreSQL 16 (idempotent checkout, out-of-stock

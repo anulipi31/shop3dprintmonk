@@ -108,6 +108,24 @@ export const homepageSettingsSchema = z.object({
   featuredTitle: str("Featured products"),
 });
 
+/** Customer-facing extras. Anything that changes prices is off by default. */
+export const storefrontSettingsSchema = z.object({
+  /** "Frequently bought together" bundles (Admin → Bundles) and their discounts. */
+  bundlesEnabled: z.boolean().default(false),
+  /** Off: a coupon and a bundle discount don't stack — the bigger item discount is used. */
+  bundlesStackWithCoupons: z.boolean().default(false),
+  /** Draw the customer's personalisation text on the product photo while they type (visual only). */
+  personalisationPreview: z.boolean().default(true),
+  /** "Recently viewed" (kept on the customer's device only). */
+  recentlyViewed: z.boolean().default(true),
+  /** "Customers also bought" from past orders (falls back to the same category). */
+  alsoBought: z.boolean().default(true),
+  /** /gift-finder page and its links. Tag products with recipients and occasions first. */
+  giftFinderEnabled: z.boolean().default(false),
+  giftRecipients: z.array(z.string().trim().min(1).max(30)).max(20).default(["Him", "Her", "Kids", "Parents", "Friends", "Couples", "Colleagues", "Pet lovers"]),
+  giftOccasions: z.array(z.string().trim().min(1).max(30)).max(20).default(["Birthday", "Anniversary", "Diwali", "Rakhi", "Wedding", "Housewarming", "Christmas", "Thank you"]),
+});
+
 export const settingsSchemas = {
   store: storeSettingsSchema,
   tax: taxSettingsSchema,
@@ -116,6 +134,7 @@ export const settingsSchemas = {
   policies: policySettingsSchema,
   notifications: notificationSettingsSchema,
   homepage: homepageSettingsSchema,
+  storefront: storefrontSettingsSchema,
 } as const;
 
 export type SettingsSection = keyof typeof settingsSchemas;

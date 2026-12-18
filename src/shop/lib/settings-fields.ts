@@ -25,6 +25,19 @@ export const SETTINGS_SECTIONS: { section: SettingsSection; title: string; field
     section: "shipping", title: "Shipping",
     fields: [{ key: "processingDays", label: "Processing days before dispatch", type: "number" }, { key: "serviceablePrefixes", label: "Serviceable PIN prefixes", type: "list", hint: "Comma separated, empty = all India" }, { key: "blockedPincodes", label: "Blocked PIN codes", type: "list" }, { key: "localPrefixes", label: "Local (fast) PIN prefixes", type: "list" }, { key: "localMaxDays", label: "Local max delivery days", type: "number" }, { key: "provider", label: "Shipping provider", hint: "manual or shiprocket (needs SHIPROCKET_* variables)" }],
   },
+  {
+    section: "storefront", title: "Storefront features",
+    fields: [
+      { key: "bundlesEnabled", label: "“Frequently bought together” bundles and their discounts (set them up in Admin → Bundles)", type: "bool" },
+      { key: "bundlesStackWithCoupons", label: "Let coupons stack with bundle discounts (off: the bigger discount is used)", type: "bool" },
+      { key: "personalisationPreview", label: "Live personalisation preview on the product photo", type: "bool" },
+      { key: "recentlyViewed", label: "“Recently viewed” products (stored on the customer's device)", type: "bool" },
+      { key: "alsoBought", label: "“Customers also bought” on product pages", type: "bool" },
+      { key: "giftFinderEnabled", label: "Gift finder page (/gift-finder)", type: "bool" },
+      { key: "giftRecipients", label: "Gift finder: recipients", type: "list", hint: "Comma separated. Tag products with these in the product editor." },
+      { key: "giftOccasions", label: "Gift finder: occasions", type: "list", hint: "Comma separated" },
+    ],
+  },
   { section: "notifications", title: "Email notifications", fields: [{ key: "adminEmails", label: "Team inboxes for new orders", type: "list", hint: "Comma separated; empty = BUSINESS_NOTIFICATION_EMAIL" }, { key: "notifyOnNewOrder", label: "Email the team on every new order", type: "bool" }, { key: "notifyOnLowStock", label: "Email the team about low stock", type: "bool" }, { key: "customerEmails", label: "Send order emails to customers", type: "bool" }] },
   { section: "policies", title: "Policies", fields: [{ key: "returns", label: "Returns & refunds", type: "textarea" }, { key: "shipping", label: "Shipping policy", type: "textarea" }, { key: "terms", label: "Terms & conditions", type: "textarea" }, { key: "privacy", label: "Privacy policy", type: "textarea" }] },
 ];

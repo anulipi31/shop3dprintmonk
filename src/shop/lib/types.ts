@@ -1,8 +1,18 @@
 /** Shared shop types (browser + server). */
 
 export type CustomizationChoice = { label: string; priceDelta: number };
+
+/** Fonts for the live personalisation preview (system font stacks, nothing to download). */
+export const PREVIEW_FONTS = ["sans", "serif", "script", "mono", "rounded"] as const;
+export type PreviewFont = (typeof PREVIEW_FONTS)[number];
+/**
+ * Where a text option is drawn on a product photo for the live preview. Positions and sizes are
+ * percentages of the (square) photo; maxSize is the largest letter height in % of the photo.
+ */
+export type TextPreview = { image: number; x: number; y: number; w: number; h: number; font: PreviewFont; color: string; maxSize: number };
+
 export type CustomizationOption =
-  | { id: string; label: string; type: "text"; required: boolean; maxLength: number; placeholder?: string; priceDelta: number; help?: string }
+  | { id: string; label: string; type: "text"; required: boolean; maxLength: number; placeholder?: string; priceDelta: number; help?: string; preview?: TextPreview }
   | { id: string; label: string; type: "select"; required: boolean; choices: CustomizationChoice[]; help?: string }
   | { id: string; label: string; type: "checkbox"; required: false; priceDelta: number; help?: string };
 
@@ -22,7 +32,14 @@ export type VariantView = {
   trackInventory: boolean;
   available: boolean;
   lowStock: boolean;
+  /** Per-variant size (falls back to the product's dimensions). */
+  dimensionsMm: { length: number | null; width: number | null; height: number | null } | null;
+  sizeReferenceUrl: string | null;
 };
+
+export type ProductMedia = { id: string; kind: "video" | "timelapse"; url: string; posterUrl: string | null; title: string | null };
+/** Colour swatch per option value (hex colour or a small image). */
+export type Swatch = { hex?: string; imageUrl?: string };
 
 export type ProductCardData = {
   id: string;
@@ -73,6 +90,10 @@ export type ProductDetail = {
   ratingAvg: number;
   ratingCount: number;
   images: ProductImage[];
+  media: ProductMedia[];
+  swatches: Record<string, Swatch>;
+  giftRecipients: string[];
+  giftOccasions: string[];
   variants: VariantView[];
   /** Option axes in display order, e.g. { Size: ["Small","Large"], Color: [...] } */
   axes: { name: string; values: string[] }[];

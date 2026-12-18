@@ -27,11 +27,15 @@ export function publicCart(c: CartView) {
     couponCode: c.couponCode,
     couponError: c.couponError,
     couponApplied: !!t.coupon?.applied,
+    /** Set when the code wasn't used because a bundle saves more. */
+    couponNotice: t.coupon?.superseded ? t.coupon.message : null,
+    bundles: t.bundles.map((b) => ({ name: b.name, discount: b.discount })),
     hasIssues: c.hasIssues,
     personalisedBlocked: c.personalisedBlocked,
     totals: {
       subtotal: t.subtotal,
       discountTotal: t.discountTotal,
+      bundleDiscount: t.bundleDiscount,
       shippingTotal: t.shippingTotal,
       shippingFreeReason: t.shippingFreeReason,
       amountForFreeShipping: t.amountForFreeShipping,
