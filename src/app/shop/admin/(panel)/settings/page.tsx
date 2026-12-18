@@ -1,4 +1,5 @@
 import { PageTitle } from "@/shop/components/admin/kit";
+import { monitoringEnabled } from "@/lib/monitoring-server";
 import { SettingsSectionForm, ShippingMethodsForm } from "@/shop/components/admin/ContentSettings";
 import { SETTINGS_SECTIONS } from "@/shop/lib/settings-fields";
 import { Notice } from "@/shop/components/ui";
@@ -27,6 +28,8 @@ export default async function SettingsAdmin() {
     ["WhatsApp replies webhook", messagingIntegrations.whatsappInbound],
     ["SMS (MSG91)", messagingIntegrations.sms],
     ["PIN code → city lookup", Boolean(pinLookupUrl())],
+    ["Push notifications (VAPID keys)", shopIntegrations.push],
+    ["Error monitoring (Sentry)", monitoringEnabled()],
   ] as const;
   const templates = (["cod_confirm", "otp", "cart_reminder", "order_confirmed", "order_printing", "order_photo", "order_shipped", "order_out_for_delivery", "order_delivered", "review_request"] as const).map((k) => [k, channelsFor(k)] as const);
   const anyMessaging = messagingIntegrations.whatsapp || messagingIntegrations.sms;

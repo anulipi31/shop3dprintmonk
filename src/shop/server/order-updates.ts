@@ -18,6 +18,10 @@ export async function notifyOrderUpdate(orderOrId: OrderRow | string, kind: Orde
   try {
     const o = typeof orderOrId === "string" ? await getOrderById(orderOrId) : orderOrId;
     if (!o || ["cancelled", "refunded"].includes(o.status)) return;
+    // Phase 8: devices that turned on notifications for this order get every update (own opt-in).
+    const { sendOrderPush } = await import("./push");
+    const pushed = await sendOrderPush(o, kind);
+    if (pushed) await addEvent(o.id, { note: `Notification “${ORDER_UPDATE_LABEL[kind]}” sent to ${pushed} device${pushed > 1 ? "s" : ""}.`, visible: false });
     const settings = await getSettings();
     const route = orderUpdateRoute({
       kind,

@@ -2,7 +2,7 @@
 
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
-import { useMemo, useReducer, useState } from "react";
+import { useEffect, useMemo, useReducer, useState } from "react";
 import Image from "next/image";
 import { Check, Heart, LoaderCircle, MapPin, PackageCheck, Ruler, ShieldCheck, Truck } from "lucide-react";
 import { shopHref } from "@/shop/config";
@@ -29,6 +29,14 @@ export function ProductPurchase({ product, compact = false, onAdded, livePreview
   const { addToCart, wishlist, toggleWishlist } = useShop();
   const firstAvailable = product.variants.find((v) => v.available) ?? product.variants[0];
   const [sel, setSel] = useState<Record<string, string>>(firstAvailable?.options ?? {});
+  // Phase 8: links from the Google feed (?variant=<id>) open with that variant selected.
+  useEffect(() => {
+    if (compact) return;
+    const id = new URLSearchParams(window.location.search).get("variant");
+    const v = id ? product.variants.find((x) => x.id === id) : null;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- reading the browser URL after mount
+    if (v) setSel(v.options);
+  }, [compact, product.variants]);
   const [custom, setCustom] = useState<CustomizationInput>({});
   const [qty, setQty] = useState(1);
   const [busy, setBusy] = useState<"cart" | "buy" | null>(null);

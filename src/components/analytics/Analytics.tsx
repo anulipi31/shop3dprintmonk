@@ -4,6 +4,7 @@ import Script from "next/script";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { CONSENT_KEY, track, type AnalyticsEvent } from "@/lib/analytics";
+import { mainSiteHref } from "@/shop/config";
 
 const GA_ID = process.env.NEXT_PUBLIC_GA_ID;
 
@@ -61,12 +62,13 @@ export function Analytics() {
         </>
       )}
       {consent === null && (
-        <div role="dialog" aria-live="polite" aria-label="Cookie preferences" className="fixed inset-x-3 bottom-3 z-50 mx-auto max-w-xl rounded-2xl border border-line bg-white p-4 text-sm shadow-2xl sm:bottom-6 sm:p-5">
-          <p className="text-muted">
-            We use optional analytics cookies to understand which pages help visitors. No personal details or uploaded files are shared.{" "}
-            <Link href="/privacy-policy" className="font-semibold text-accent-ink underline underline-offset-2">Privacy Policy</Link>
+        <div role="dialog" aria-live="polite" aria-label="Cookie preferences" className="fixed inset-x-3 bottom-3 z-50 mx-auto flex max-w-xl flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl border border-line bg-white px-4 py-3 text-xs shadow-2xl sm:bottom-6">
+          {/* Compact on purpose: drawn after the page loads, it must not become the page's largest element (LCP). */}
+          <p className="min-w-0 flex-1 basis-56 text-muted">
+            Optional analytics cookies help us improve the site. No personal details are shared.{" "}
+            <Link href={mainSiteHref("/privacy-policy")} className="font-semibold text-accent-ink underline underline-offset-2">Privacy</Link>
           </p>
-          <div className="mt-3 flex gap-2">
+          <div className="flex gap-2 text-sm">
             <button type="button" onClick={() => choose("granted")} className="h-9 rounded-full bg-ink-900 px-4 font-semibold text-white hover:bg-ink-700">Accept</button>
             <button type="button" onClick={() => choose("denied")} className="h-9 rounded-full border border-line px-4 font-semibold text-text hover:bg-paper">Decline</button>
           </div>

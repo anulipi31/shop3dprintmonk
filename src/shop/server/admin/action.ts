@@ -23,10 +23,12 @@ export async function adminAction<T>(perm: Permission, name: string, fn: (admin:
     if (e instanceof ShopError) {
       // Expected refusals (validation, conflicts) are logged quietly; server faults loudly.
       (e.status >= 500 ? console.error : console.warn)(`[shop admin] ${name} refused (${e.status} ${e.code}):`, e.message);
+      if (e.status >= 500) void import("@/lib/monitoring-server").then(({ captureError }) => captureError(e, { kind: "admin_action", route: name })).catch(() => {});
       return { ok: false, error: e.message, fields: e.fields };
     }
     if (e instanceof ZodError) return { ok: false, error: "Please check the highlighted fields.", fields: fieldErrors(e) };
     console.error(`[shop admin] ${name} failed:`, e);
+    void import("@/lib/monitoring-server").then(({ captureError }) => captureError(e, { kind: "admin_action", route: name })).catch(() => {});
     return { ok: false, error: e instanceof Error ? e.message : "Something went wrong." };
   }
 }

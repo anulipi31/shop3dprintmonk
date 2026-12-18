@@ -20,6 +20,9 @@ import { Badge, Notice, ProductPlaceholder, type Tone } from "../ui";
 import { CodConfirmButton } from "../checkout/CodConfirmButton";
 import { OrderActions } from "./OrderActions";
 import { TrackingPanel } from "./TrackingPanel";
+import { PushOptIn } from "./PushOptIn";
+import { pushAvailable } from "@/shop/server/push";
+import { shopEnv } from "@/shop/server/env";
 
 const toneFor = (s: string): Tone => statusTone(s) as Tone;
 const dt = (s: string) => new Date(s).toLocaleString("en-IN", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" });
@@ -36,6 +39,8 @@ export async function OrderDetail({ order: o, accessKey, justPlaced, extra }: { 
   const showReminders = settings.afterSales.remindersEnabled && !["pending_payment", "cancelled", "refunded"].includes(o.status);
   const subscribed = showReminders ? await isSubscribed(o.email) : false;
   const returnPhotos = returns.returns.some((r) => r.photos.length) ? await returnPhotoUrls(returns.returns) : {};
+  // Phase 8: notifications on this device, while there are updates still to come.
+  const offerPush = !["delivered", "cancelled", "refunded"].includes(o.status) && (await pushAvailable());
   const itemName = (id: string) => o.items.find((i) => i.id === id)?.product_name ?? "Item";
   const dateOnly = (d: Date) => d.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" });
 
@@ -75,6 +80,8 @@ export async function OrderDetail({ order: o, accessKey, justPlaced, extra }: { 
         </div>
         <OrderActions orderNumber={o.order_number} accessKey={accessKey} canPay={o.status === "pending_payment" && (o.payment_method === "razorpay" || o.payment_method === "cod_advance")} canCancel={customerCanCancel(o.status)} canReorder={o.status !== "pending_payment"} />
       </div>
+
+      {offerPush && <PushOptIn orderNumber={o.order_number} accessKey={accessKey} vapidKey={shopEnv.vapid.publicKey} />}
 
       {!["cancelled", "refunded"].includes(o.status) && (
         <section className="card p-6" aria-label="Order progress">

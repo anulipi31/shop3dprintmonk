@@ -262,6 +262,19 @@ export const supportSettingsSchema = z.object({
   trackEnabled: z.boolean().default(true),
 });
 
+/** Phase 8: installable app, push notifications and the Google product feed. */
+export const appSettingsSchema = z.object({
+  appName: z.string().trim().min(1).max(45).default("3D PRINTMONK Shop"),
+  appShortName: z.string().trim().min(1).max(12).default("PRINTMONK"),
+  /** Offer "Get updates on this device" on order pages (needs the VAPID keys). */
+  pushEnabled: z.boolean().default(true),
+  /** /feeds/google.xml for Google Merchant Center. */
+  googleFeedEnabled: z.boolean().default(false),
+  feedBrand: z.string().trim().max(70).default(""),
+  /** Google product category, e.g. "Home & Garden > Decor" or its numeric id. */
+  feedGoogleCategory: z.string().trim().max(200).default(""),
+});
+
 export const settingsSchemas = {
   store: storeSettingsSchema,
   tax: taxSettingsSchema,
@@ -275,6 +288,7 @@ export const settingsSchemas = {
   marketing: marketingSettingsSchema,
   production: productionSettingsSchema,
   support: supportSettingsSchema,
+  app: appSettingsSchema,
 } as const;
 
 export type SettingsSection = keyof typeof settingsSchemas;

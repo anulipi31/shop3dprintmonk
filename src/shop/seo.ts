@@ -24,8 +24,13 @@ export function shopMetadata({ title, description, path, image, noIndex = false,
 
 export const noIndex = (title: string): Metadata => ({ title, robots: { index: false, follow: false } });
 
-/** schema.org Product with offers (one per variant) and aggregate rating. */
-export function productJsonLd(p: ProductDetail) {
+export type JsonLdReview = { rating: number; title: string | null; body: string | null; authorName: string; createdAt: string };
+
+/**
+ * schema.org Product with offers (one per variant). Review stars (aggregateRating + up to five
+ * reviews) are added only once the product has approved reviews.
+ */
+export function productJsonLd(p: ProductDetail, reviews: JsonLdReview[] = []) {
   const url = shopUrl(`/products/${p.slug}`);
   const offers = p.variants.map((v) => ({
     "@type": "Offer",
@@ -50,7 +55,19 @@ export function productJsonLd(p: ProductDetail) {
     material: p.material ?? undefined,
     category: p.category?.name,
     ...(p.weightG ? { weight: { "@type": "QuantitativeValue", value: p.weightG, unitCode: "GRM" } } : {}),
-    ...(p.ratingCount > 0 ? { aggregateRating: { "@type": "AggregateRating", ratingValue: p.ratingAvg.toFixed(1), reviewCount: p.ratingCount } } : {}),
+    ...(p.ratingCount > 0 ? { aggregateRating: { "@type": "AggregateRating", ratingValue: p.ratingAvg.toFixed(1), reviewCount: p.ratingCount, bestRating: 5, worstRating: 1 } } : {}),
+    ...(p.ratingCount > 0 && reviews.length
+      ? {
+          review: reviews.slice(0, 5).map((r) => ({
+            "@type": "Review",
+            reviewRating: { "@type": "Rating", ratingValue: r.rating, bestRating: 5, worstRating: 1 },
+            author: { "@type": "Person", name: r.authorName.slice(0, 60) || "Customer" },
+            datePublished: r.createdAt.slice(0, 10),
+            ...(r.title ? { name: r.title.slice(0, 120) } : {}),
+            ...(r.body ? { reviewBody: r.body.slice(0, 1000) } : {}),
+          })),
+        }
+      : {}),
     offers: offers.length === 1 ? offers[0] : { "@type": "AggregateOffer", priceCurrency: "INR", lowPrice: Math.min(...p.variants.map((v) => v.salePrice ?? v.price)).toFixed(2), highPrice: Math.max(...p.variants.map((v) => v.salePrice ?? v.price)).toFixed(2), offerCount: offers.length, offers },
   };
 }

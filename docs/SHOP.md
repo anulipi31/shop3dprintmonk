@@ -847,6 +847,100 @@ under *Add to cart* and under the *Pay* button at checkout. Edit or clear each l
    status and courier, but no address or prices. Eleven quick tries are refused.
 5. Repeat 1–4 at 375 px wide.
 
+### 3.16 Installable app, Google feed, error monitoring (Phase 8)
+
+Run the latest `supabase/shop-schema.sql` (it's idempotent and adds `shop_push_subscriptions`, with RLS on and no
+public policies, and an optional `gtin` on variants). Settings are under **Admin → Store settings → App,
+notifications & Google feed**. Store settings → Integrations shows *Push notifications* and *Error
+monitoring* as configured or not.
+
+| Setting | Default |
+| --- | --- |
+| App name / short name | 3D PRINTMONK Shop / PRINTMONK |
+| Offer order notifications on the customer's device | on (only works once the VAPID keys are set) |
+| Google Merchant product feed | **off** |
+| Feed brand / Google product category | store name / empty |
+
+**Installable app (PWA).**
+- The shop has a web app manifest (`/manifest.webmanifest`), icons in `public/shop-icons/` (normal,
+  maskable and a monochrome notification badge) and a theme colour, so phones offer *Add to Home
+  screen* / *Install*.
+- A small service worker (`/sw.js`, scope = the shop) shows an **offline page** when a page can't load.
+  It deliberately caches nothing else, so prices, stock and carts are never stale.
+
+**Push notifications for order updates** (off until `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` are set):
+1. Generate the keys once: `npx web-push generate-vapid-keys`. Set `VAPID_SUBJECT` to a `mailto:`
+   address (empty = the store's support email).
+2. The order page (signed in, or via the secret order link) shows *Get a notification on this device
+   … Turn on*. The browser asks for permission and the subscription is saved for that order only.
+   Only someone who can see the order can follow it, and each order is limited to 10 devices.
+3. Confirmed, printing, photo, shipped, out-for-delivery and delivered updates are also sent as a
+   notification. It carries only the order number and a short status, and tapping it opens the
+   order page. Each send is logged on the order history.
+4. Devices the push service reports gone (404/410), or that fail five times in a row, are removed.
+   *Turn off* removes the device.
+5. If notifications are blocked in the browser, the page says so instead of offering the button.
+
+**Google Merchant feed** (`/feeds/google.xml`, off until switched on):
+- One item per active variant of every published, active product.
+- Fields: id (SKU), title, description (HTML removed), link (`?variant=` selects that variant on
+  the page), image + up to 10 more, availability, price and sale price in INR, brand, condition
+  *new*, MPN.
+- `gtin` when the variant has a valid barcode, otherwise `identifier_exists=no` (made-to-order prints).
+- Also item group, Google category, product type (category path), colour/size from the variant
+  options, shipping weight, and IN shipping from your first delivery method (free above its
+  threshold).
+- Everything is escaped. The feed is generated on request (switching it on or off takes effect at
+  once) and sent with a 1-hour cache header.
+- Add barcodes with the product CSV (new `gtin` column). The import checks the check digit; an empty
+  cell keeps the current value.
+- In Merchant Center: *Products → Feeds → Add → Scheduled fetch* with
+  `<NEXT_PUBLIC_SHOP_URL>/feeds/google.xml`.
+
+**Sitemap and review stars.**
+- `/sitemap.xml` lists only active, published products, now with their photos for Google Images.
+- The product's structured data adds the rating (`aggregateRating`) and up to five reviews only once
+  the product has approved reviews.
+
+**Error monitoring (Sentry)** (off until `SENTRY_DSN` is set):
+- Server errors are sent to Sentry: page renders, route handlers and server actions (Next's
+  `onRequestError`), unexpected API errors, and failed admin actions.
+- Browser errors on shop and admin pages (uncaught errors, unhandled promise rejections, the error
+  page) are posted to the shop's own `/api/errors`, which forwards them. So the DSN stays on the
+  server, no CSP change is needed and ad blockers don't drop them. That endpoint allows 20 reports
+  a minute per visitor, and each server instance sends at most 30 events a minute.
+- **Personal data is stripped before anything leaves:**
+  - never sent: cookies, headers, request bodies, query strings or user/IP fields;
+  - masked in messages and stack traces: emails, phone numbers, long digit runs and bearer tokens;
+  - removed from URLs: secret-looking parameters (`key`, `token`, `code`…) and tokens in paths
+    (`/confirm/…`, `/review/…`, `/r/…`).
+- In the Sentry project, also turn on *Prevent storing of IP addresses*.
+- The existing `console.error` logging stays.
+
+**Performance (Core Web Vitals).** Lighthouse 12 (mobile, simulated slow 4G) on a local production build:
+- Product page: performance 92–95, LCP 2.7–3.2 s, CLS 0, TBT 110–130 ms.
+- Checkout with an item in the cart: performance 90–93, LCP 3.0–3.4 s, CLS 0, TBT 130–140 ms.
+- The cookie banner is kept compact. Drawn after the page loads, the earlier larger banner became the
+  page's largest element (LCP 4.3 s, performance 77) whenever analytics was on.
+
+Re-check after each release with:
+```bash
+npx lighthouse <url> --preset=perf --form-factor=mobile
+```
+Or use PageSpeed Insights on the live site (field data).
+
+**Manual test (staging):**
+1. Set the VAPID keys. On Android Chrome open the shop → menu → *Install app*: it opens full-screen
+   with the shop icon. Turn on flight mode and open a page: the offline page appears.
+2. Open an order (secret link) → *Turn on* → allow. In admin, mark it *Printing*: a notification
+   arrives, and tapping it opens the order. *Turn off* stops them.
+3. Turn on the Google feed and set a category. `/feeds/google.xml` lists every variant. Paste it in
+   Merchant Center's feed debugger or *Test* a scheduled fetch. Draft products aren't in it.
+4. Set `SENTRY_DSN` (a test project). Open `/shop/products?key=x`, run
+   `setTimeout(() => { throw new Error("test a@b.com") })` in the console: Sentry shows *test [email]*
+   with path `/products` and no cookies or user.
+5. Run Lighthouse on a product page and checkout at mobile settings and note the numbers in the PR.
+
 ## 4. Environment variables (shop)
 
 All documented in `.env.example`. ★ = secret.
@@ -864,6 +958,8 @@ All documented in `.env.example`. ★ = secret.
 | `DELHIVERY_API_TOKEN` ★ / `DELHIVERY_API_BASE` / `DELHIVERY_WEBHOOK_SECRET` ★ | Delhivery | Live tracking (and optional scan-push webhook) |
 | `SHIPROCKET_EMAIL` / `SHIPROCKET_PASSWORD` ★ / `SHIPROCKET_PICKUP_LOCATION` / `SHIPROCKET_PICKUP_PINCODE` | optional | Shiprocket API user (rates, bookings, labels, pickups) |
 | `SHIPROCKET_API_BASE` | testing only | Point Shiprocket calls at a mock; empty in production |
+| `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` ★ / `VAPID_SUBJECT` | optional | Phase 8: push notifications for order updates (`npx web-push generate-vapid-keys`) |
+| `SENTRY_DSN` / `SENTRY_ENVIRONMENT` / `SENTRY_RELEASE` | optional | Phase 8: error monitoring (server and browser errors, personal data stripped) |
 | `DELHIVERY_PICKUP_LOCATION` / `DELHIVERY_SHIPPING_MODE` | optional | Phase 6: warehouse name registered in Delhivery One (with `DELHIVERY_API_TOKEN` turns on Delhivery bookings, labels and pickups); `Surface` (default) or `Express` |
 | `WHATSAPP_ACCESS_TOKEN` ★ / `WHATSAPP_PHONE_NUMBER_ID` / `WHATSAPP_API_BASE` / `WHATSAPP_TEMPLATE_LANGUAGE` | optional | WhatsApp Cloud API (COD confirmation, one-time codes, cart reminders) |
 | `WHATSAPP_TEMPLATE_COD_CONFIRM` / `WHATSAPP_TEMPLATE_OTP` / `WHATSAPP_TEMPLATE_CART_REMINDER` | optional | Approved template names (empty = don't use WhatsApp for it) |
@@ -960,6 +1056,11 @@ it repairs them.
   FAQ merging and FAQPage data, order-number and mobile normalising for /track.
 - `supabase/tests/phase7.test.sql`: RLS on `shop_faqs`, one scope per question, topic check,
   questions removed with their product.
+- `src/shop/lib/phase8.test.ts`: Google feed (fields, GTIN check digit, escaping, HTML stripping,
+  shipping, groups), manifest, push text and subscription validation, Sentry DSN parsing, scrubbing of
+  emails/phones/secrets/query strings, event and envelope shape.
+- `supabase/tests/phase8.test.sql`: RLS on push subscriptions, https endpoints only, one row per
+  device per order, removed with the order, GTIN check.
 - `src/shop/server/server.test.ts` — scrypt hashing, Razorpay checkout & webhook signatures,
   invoice amount-in-words, delivery estimates, role permissions (incl. `quotes` for pay links and the Phase 6 production role).
 - The SQL functions were exercised against PostgreSQL 16 (idempotent checkout, out-of-stock

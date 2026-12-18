@@ -3,10 +3,13 @@
 import { useEffect } from "react";
 import Link from "next/link";
 import { shopHref } from "@/shop/config";
+import { reportClientError } from "@/shop/components/ErrorReporter";
 
 export default function ShopError({ error, reset }: { error: Error & { digest?: string }; reset: () => void }) {
   useEffect(() => {
     console.error(error);
+    // Server render errors only carry a digest here (already reported on the server).
+    if (!error.digest) reportClientError(error, "boundary");
   }, [error]);
   return (
     <section className="container-x flex min-h-[50vh] flex-col items-center justify-center py-20 text-center">

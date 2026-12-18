@@ -1,4 +1,5 @@
 import "server-only";
+import { isValidGtin } from "@/shop/lib/feed";
 import { z } from "zod";
 import { parseTiersText } from "@/shop/lib/bulk";
 import { slugify } from "@/shop/lib/slug";
@@ -244,24 +245,24 @@ export async function deleteOrArchiveProduct(id: string) {
 export const PRODUCT_CSV_COLUMNS = [
   "slug", "name", "status", "category_slug", "short_description", "description", "print_technology", "material", "finish", "gst_rate", "hsn_code",
   "lead_time_days", "is_featured", "is_bestseller", "is_new", "tags", "sku", "variant_title", "option1_name", "option1_value", "option2_name", "option2_value",
-  "price", "sale_price", "stock", "weight_g", "image_urls",
+  "price", "sale_price", "stock", "weight_g", "image_urls", "gtin",
 ] as const;
 
 export async function exportProductsCsv() {
   const { data } = await db()
     .from("shop_products")
-    .select("slug, name, status, short_description, description, print_technology, material, finish, gst_rate, hsn_code, lead_time_days, is_featured, is_bestseller, is_new, tags, category:shop_categories (slug), images:shop_product_images (url, sort_order), variants:shop_variants (sku, title, options, price, sale_price, stock, weight_g, sort_order)")
+    .select("slug, name, status, short_description, description, print_technology, material, finish, gst_rate, hsn_code, lead_time_days, is_featured, is_bestseller, is_new, tags, category:shop_categories (slug), images:shop_product_images (url, sort_order), variants:shop_variants (sku, title, options, price, sale_price, stock, weight_g, sort_order, gtin)")
     .order("created_at");
   const rows: (string | number | boolean | null)[][] = [[...PRODUCT_CSV_COLUMNS]];
   for (const p of (data ?? []) as unknown as Record<string, unknown>[]) {
     const images = ((p.images as { url: string; sort_order: number }[]) ?? []).sort((a, b) => a.sort_order - b.sort_order).map((i) => i.url).join(" ");
-    for (const v of ((p.variants as { sku: string; title: string; options: Record<string, string>; price: number; sale_price: number | null; stock: number; weight_g: number | null; sort_order: number }[]) ?? []).sort((a, b) => a.sort_order - b.sort_order)) {
+    for (const v of ((p.variants as { sku: string; title: string; options: Record<string, string>; price: number; sale_price: number | null; stock: number; weight_g: number | null; sort_order: number; gtin: string | null }[]) ?? []).sort((a, b) => a.sort_order - b.sort_order)) {
       const opts = Object.entries(v.options ?? {});
       rows.push([
         p.slug as string, p.name as string, p.status as string, (p.category as { slug: string } | null)?.slug ?? "", (p.short_description as string) ?? "", (p.description as string) ?? "",
         (p.print_technology as string) ?? "", (p.material as string) ?? "", (p.finish as string) ?? "", p.gst_rate as number, (p.hsn_code as string) ?? "", p.lead_time_days as number,
         p.is_featured as boolean, p.is_bestseller as boolean, p.is_new as boolean, ((p.tags as string[]) ?? []).join("|"),
-        v.sku, v.title, opts[0]?.[0] ?? "", opts[0]?.[1] ?? "", opts[1]?.[0] ?? "", opts[1]?.[1] ?? "", v.price, v.sale_price ?? "", v.stock, v.weight_g ?? "", images,
+        v.sku, v.title, opts[0]?.[0] ?? "", opts[0]?.[1] ?? "", opts[1]?.[0] ?? "", opts[1]?.[1] ?? "", v.price, v.sale_price ?? "", v.stock, v.weight_g ?? "", images, v.gtin ?? "",
       ]);
     }
   }
@@ -317,8 +318,11 @@ export async function importProductsCsv(csv: string, adminId: string) {
       if (r.option1_name && r.option1_value) options[r.option1_name] = r.option1_value;
       if (r.option2_name && r.option2_value) options[r.option2_name] = r.option2_value;
       const stock = Math.max(0, Math.floor(Number(r.stock) || 0));
+      // Phase 8: optional barcode for the Google feed (empty keeps the current one).
+      const gtin = (r.gtin ?? "").replace(/\s/g, "");
+      if (gtin && !isValidGtin(gtin)) throw new Error("invalid GTIN (8, 12, 13 or 14 digits with a correct check digit)");
       const { data: existing } = await db().from("shop_variants").select("id, stock, product_id").eq("sku", sku).maybeSingle();
-      const vrow = { product_id: pid, sku, title: r.variant_title || Object.values(options).join(" / ") || "Default", options, price, sale_price: sale != null && sale < price ? sale : null, weight_g: r.weight_g ? Number(r.weight_g) : null };
+      const vrow = { product_id: pid, sku, title: r.variant_title || Object.values(options).join(" / ") || "Default", options, price, sale_price: sale != null && sale < price ? sale : null, weight_g: r.weight_g ? Number(r.weight_g) : null, ...(gtin ? { gtin } : {}) };
       if (existing) {
         must(await db().from("shop_variants").update(vrow).eq("id", existing.id), `variant row ${line}`);
         if (r.stock !== undefined && r.stock !== "" && stock !== existing.stock) await db().rpc("shop_adjust_stock", { p_variant_id: existing.id, p_delta: stock - existing.stock, p_reason: "import", p_note: "CSV import", p_admin_id: adminId });

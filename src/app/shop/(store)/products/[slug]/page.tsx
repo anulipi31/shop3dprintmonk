@@ -77,7 +77,7 @@ export default async function ProductPage({ params }: Props) {
 
   return (
     <div className="container-x py-8 lg:py-10">
-      <JsonLd data={productJsonLd(p)} />
+      <JsonLd data={productJsonLd(p, reviews)} />
       <JsonLd data={breadcrumbJsonLd(crumbs)} />
       {faqs.length > 0 && <JsonLd data={faqJsonLd(faqs)} />}
       <ChatTopic product={p.name} path={`/products/${p.slug}`} />

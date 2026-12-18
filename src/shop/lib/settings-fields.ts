@@ -73,6 +73,17 @@ export const SETTINGS_SECTIONS: { section: SettingsSection; title: string; field
     ],
   },
   {
+    section: "app", title: "App, notifications & Google feed",
+    fields: [
+      { key: "appName", label: "App name (shown when the shop is installed on a phone)" },
+      { key: "appShortName", label: "Short name (under the home-screen icon, up to 12 characters)" },
+      { key: "pushEnabled", label: "Offer order updates as notifications on the customer's device", type: "bool", hint: "Needs VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY." },
+      { key: "googleFeedEnabled", label: "Google Merchant product feed at /feeds/google.xml", type: "bool" },
+      { key: "feedBrand", label: "Brand in the feed", hint: "Empty = the store name" },
+      { key: "feedGoogleCategory", label: "Google product category", hint: "e.g. Home & Garden > Decor (or its numeric id)" },
+    ],
+  },
+  {
     section: "support", title: "Help & trust",
     fields: [
       { key: "chatEnabled", label: "Show the WhatsApp chat button (uses the WhatsApp number in Store details)", type: "bool" },

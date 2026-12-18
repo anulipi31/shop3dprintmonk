@@ -2252,6 +2252,30 @@ do $$ begin
 end $$;
 alter table public.shop_faqs enable row level security;
 
+-- ── Phase 8: installable app and push notifications — safe to re-run ────────
+-- One row per device (push endpoint) per order it follows. The endpoint and keys come from the
+-- browser's push service; no personal data. Removed when the service says it's gone (404/410).
+create table if not exists public.shop_push_subscriptions (
+  id            uuid primary key default gen_random_uuid(),
+  endpoint      text not null check (endpoint ~ '^https://' and char_length(endpoint) <= 1000),
+  p256dh        text not null check (char_length(p256dh) between 20 and 200),
+  auth          text not null check (char_length(auth) between 8 and 100),
+  order_id      uuid not null references public.shop_orders (id) on delete cascade,
+  customer_id   uuid references public.shop_customers (id) on delete cascade,
+  created_at    timestamptz not null default now(),
+  last_sent_at  timestamptz,
+  failures      integer not null default 0,
+  unique (endpoint, order_id)
+);
+create index if not exists shop_push_subscriptions_order_idx on public.shop_push_subscriptions (order_id);
+alter table public.shop_push_subscriptions enable row level security;
+
+-- Google Merchant feed: barcode (GTIN-8/12/13/14) when a variant has one; most 3D prints don't.
+alter table public.shop_variants add column if not exists gtin text;
+do $$ begin
+  alter table public.shop_variants add constraint shop_variants_gtin_chk check (gtin is null or gtin ~ '^(\d{8}|\d{12,14})$');
+exception when duplicate_object then null; end $$;
+
 -- ── Lock down shop functions (keep this block LAST) ─────────────────────────
 -- Every shop_* function is server-only: the Next.js server calls them with the
 -- service-role key. Revoke EXECUTE from PUBLIC, anon and authenticated for every
