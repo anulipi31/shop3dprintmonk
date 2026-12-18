@@ -3,8 +3,8 @@
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
-import { Banknote, CreditCard, HandCoins, LoaderCircle, Lock, ShieldCheck, Truck } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Banknote, CreditCard, HandCoins, KeyRound, LoaderCircle, Lock, ShieldCheck, Truck } from "lucide-react";
 import { shopHref } from "@/shop/config";
 import { PERSONALISED_NEEDS_ONLINE_PAYMENT } from "@/shop/lib/customization";
 import { formatDeliveryRange } from "@/shop/lib/delivery";
@@ -14,6 +14,7 @@ import type { PublicCart } from "@/shop/server/serialize";
 import { track } from "@/lib/analytics";
 import { api, ApiError } from "../api";
 import { CouponBox, SummaryRows } from "../CartPage";
+import { OtpLoginForm } from "../account/OtpLogin";
 import { useShop } from "../ShopProvider";
 import { EmptyState, Notice, ProductPlaceholder, Skeleton } from "../ui";
 import { AddressFields, emptyAddress, type AddressValue } from "./AddressFields";
@@ -27,12 +28,17 @@ type Quote = {
   cod: { available: boolean; reason: string | null };
   razorpayAvailable: boolean;
   partialCod: { available: boolean; enabled: boolean; reason: string | null; percent: number; total: number; advance: number; balance: number };
+  prepaid: { amount: number; label: string } | null;
+  upiFirst: boolean;
 };
+/** Store features the checkout page switches on (all off by default). */
+export type CheckoutFeatures = { pinAutofill: boolean; otp: { enabled: boolean; phone: boolean }; cartReminders: boolean; whatsappReminder: boolean };
+const NO_FEATURES: CheckoutFeatures = { pinAutofill: false, otp: { enabled: false, phone: false }, cartReminders: false, whatsappReminder: false };
 type PlaceResult = { orderNumber: string; accessKey: string; redirect: string; payment: Parameters<typeof payWithRazorpay>[0] | null };
 
 const eta = (from: string, to: string) => formatDeliveryRange(from, to);
 
-export function CheckoutForm({ customer, addresses, gstEnabled, codFee }: { customer: { email: string; fullName: string; phone: string | null } | null; addresses: SavedAddress[]; gstEnabled: boolean; codFee: number }) {
+export function CheckoutForm({ customer, addresses, gstEnabled, codFee, features = NO_FEATURES }: { customer: { email: string; fullName: string; phone: string | null } | null; addresses: SavedAddress[]; gstEnabled: boolean; codFee: number; features?: CheckoutFeatures }) {
   const router = useRouter();
   const { refreshCart } = useShop();
   const defShip = addresses.find((a) => a.isDefaultShipping) ?? addresses[0];
@@ -51,6 +57,8 @@ export function CheckoutForm({ customer, addresses, gstEnabled, codFee }: { cust
   const [createAccount, setCreateAccount] = useState(false);
   const [password, setPassword] = useState("");
   const [optIn, setOptIn] = useState(false);
+  const [waOptIn, setWaOptIn] = useState(false);
+  const [showOtp, setShowOtp] = useState(false);
   const [terms, setTerms] = useState(false);
   const [quote, setQuote] = useState<Quote | null>(null);
   const [quoteErr, setQuoteErr] = useState<string | null>(null);
@@ -84,6 +92,23 @@ export function CheckoutForm({ customer, addresses, gstEnabled, codFee }: { cust
       clearTimeout(t);
     };
   }, [method, ship.state, pin, payment, contact.email, requote]);
+
+  // Abandoned-cart reminders: remember how to reach the shopper (guests only with consent).
+  const lastContact = useRef<string | null>(null);
+  useEffect(() => {
+    if (!features.cartReminders) return;
+    const email = /^\S+@\S+\.\S+$/.test(contact.email.trim()) ? contact.email.trim() : null;
+    const phone = contact.phone.replace(/\D/g, "").length >= 10 ? contact.phone : null;
+    const next = { email, phone, name: contact.fullName.trim() || null, marketingOptIn: optIn, whatsappOptIn: optIn && waOptIn };
+    const key = JSON.stringify(next);
+    if (key === lastContact.current) return;
+    if (lastContact.current === null && !customer && !optIn) return; // nothing to save or clear yet
+    const t = setTimeout(() => {
+      lastContact.current = key;
+      api("/checkout/contact", { body: next }).catch(() => undefined);
+    }, 1500);
+    return () => clearTimeout(t);
+  }, [features.cartReminders, contact.email, contact.phone, contact.fullName, optIn, waOptIn, customer]);
 
   const cart = quote?.cart;
   const canPay = !!quote && (quote.razorpayAvailable || quote.cod.available || !!quote.partialCod?.available);
@@ -185,13 +210,41 @@ export function CheckoutForm({ customer, addresses, gstEnabled, codFee }: { cust
           {!customer && (
             <p className="mb-4 text-sm text-muted">
               Have an account? <Link href={shopHref("/account/login?next=/checkout")} className="font-semibold text-accent-ink underline">Sign in</Link> for faster checkout — or continue as a guest.
+              {features.otp.enabled && !showOtp && (
+                <>
+                  {" "}
+                  <button type="button" onClick={() => setShowOtp(true)} className="inline-flex items-center gap-1 font-semibold text-accent-ink underline">
+                    <KeyRound className="h-3.5 w-3.5" /> Get a one-time sign-in code
+                  </button>
+                </>
+              )}
             </p>
+          )}
+          {!customer && features.otp.enabled && showOtp && (
+            <div className="mb-5 rounded-xl bg-paper p-4">
+              <OtpLoginForm phone={features.otp.phone} initial={contact.email} onDone={() => router.refresh()} />
+              <button type="button" onClick={() => setShowOtp(false)} className="mt-2 text-sm text-muted underline">Continue as a guest instead</button>
+            </div>
           )}
           <div className="grid gap-4 sm:grid-cols-2">
             <Input label="Email" type="email" autoComplete="email" value={contact.email} onChange={(v) => setContact({ ...contact, email: v })} error={err("contact.email")} />
             <Input label="Mobile number" type="tel" autoComplete="tel" inputMode="tel" value={contact.phone} onChange={(v) => setContact({ ...contact, phone: v })} error={err("contact.phone")} hint="For delivery updates" />
             <Input label="Full name" autoComplete="name" className="sm:col-span-2" value={contact.fullName} onChange={(v) => setContact({ ...contact, fullName: v })} error={err("contact.fullName")} />
           </div>
+          {features.cartReminders && (
+            <div className="mt-4 space-y-2">
+              <label className="flex cursor-pointer items-start gap-3 text-sm">
+                <input type="checkbox" className="mt-0.5 h-5 w-5 shrink-0 accent-[var(--color-accent-ink)]" checked={optIn} onChange={(e) => setOptIn(e.target.checked)} />
+                <span>Email me about new products and offers, and one reminder if I leave items in my cart</span>
+              </label>
+              {features.whatsappReminder && optIn && (
+                <label className="flex cursor-pointer items-start gap-3 pl-8 text-sm">
+                  <input type="checkbox" className="mt-0.5 h-5 w-5 shrink-0 accent-[var(--color-accent-ink)]" checked={waOptIn} onChange={(e) => setWaOptIn(e.target.checked)} />
+                  <span>Also send the cart reminder on WhatsApp</span>
+                </label>
+              )}
+            </div>
+          )}
         </Section>
 
         <Section n={2} title="Shipping address">
@@ -206,7 +259,7 @@ export function CheckoutForm({ customer, addresses, gstEnabled, codFee }: { cust
               <button type="button" onClick={() => { setSavedId("new"); setShip({ ...emptyAddress(), fullName: contact.fullName, phone: contact.phone }); }} aria-pressed={savedId === "new"} className={`rounded-xl border border-dashed p-3 text-left text-sm font-semibold ${savedId === "new" ? "border-accent" : "border-line"}`}>+ New address</button>
             </div>
           )}
-          <AddressFields prefix="shippingAddress" value={ship} onChange={(v) => { setShip(v); setSavedId("new"); }} errors={errors} />
+          <AddressFields prefix="shippingAddress" value={ship} onChange={(v) => { setShip(v); setSavedId("new"); }} errors={errors} autofill={features.pinAutofill} />
           {quote?.service && !quote.service.serviceable && <div className="mt-4"><Notice tone="danger">{quote.service.message}</Notice></div>}
         </Section>
 
@@ -214,7 +267,7 @@ export function CheckoutForm({ customer, addresses, gstEnabled, codFee }: { cust
           <label className="flex cursor-pointer items-center gap-3 text-sm">
             <input type="checkbox" className="h-5 w-5 accent-[var(--color-accent-ink)]" checked={billSame} onChange={(e) => setBillSame(e.target.checked)} /> Billing address is the same as shipping
           </label>
-          {!billSame && <div className="mt-5"><AddressFields prefix="billingAddress" value={bill} onChange={setBill} errors={errors} /></div>}
+          {!billSame && <div className="mt-5"><AddressFields prefix="billingAddress" value={bill} onChange={setBill} errors={errors} autofill={features.pinAutofill} /></div>}
           {gstEnabled && (
             <>
               <label className="mt-5 flex cursor-pointer items-center gap-3 text-sm">
@@ -266,9 +319,21 @@ export function CheckoutForm({ customer, addresses, gstEnabled, codFee }: { cust
               <label className={`flex items-center gap-4 rounded-xl border p-4 ${!quote.razorpayAvailable ? "cursor-not-allowed opacity-50" : "cursor-pointer"} ${payment === "razorpay" ? "border-accent ring-2 ring-accent/20" : "border-line"}`}>
                 <input type="radio" name="pay" className="h-4 w-4 accent-[var(--color-accent-ink)]" disabled={!quote.razorpayAvailable} checked={payment === "razorpay"} onChange={() => setPayment("razorpay")} />
                 <CreditCard className="h-5 w-5 text-accent-ink" />
-                <span className="flex-1">
-                  <span className="block font-semibold">Pay online</span>
-                  <span className="text-sm text-muted">{quote.razorpayAvailable ? "UPI · Cards · Net banking · Wallets — secured by Razorpay" : "Online payment is temporarily unavailable"}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="flex flex-wrap items-center gap-x-2 gap-y-1 font-semibold">
+                    {quote.upiFirst ? "Pay by UPI or online" : "Pay online"}
+                    {quote.prepaid && quote.prepaid.amount > 0 && quote.razorpayAvailable && (
+                      <span className="rounded-full bg-success/10 px-2 py-0.5 text-xs font-semibold text-success">Save {formatINR(quote.prepaid.amount)}</span>
+                    )}
+                  </span>
+                  <span className="text-sm text-muted">
+                    {!quote.razorpayAvailable
+                      ? "Online payment is temporarily unavailable"
+                      : quote.upiFirst
+                        ? "UPI apps or QR code first · Cards · Net banking · Wallets — secured by Razorpay"
+                        : "UPI · Cards · Net banking · Wallets — secured by Razorpay"}
+                  </span>
+                  {quote.prepaid && quote.razorpayAvailable && <span className="block text-xs text-success">{quote.prepaid.label} when you pay online</span>}
                 </span>
               </label>
               <label className={`flex items-center gap-4 rounded-xl border p-4 ${!quote.cod.available ? "cursor-not-allowed opacity-50" : "cursor-pointer"} ${payment === "cod" ? "border-accent ring-2 ring-accent/20" : "border-line"}`}>
@@ -303,9 +368,11 @@ export function CheckoutForm({ customer, addresses, gstEnabled, codFee }: { cust
               {createAccount && <div className="mt-3"><Input label="Choose a password" type="password" autoComplete="new-password" value={password} onChange={setPassword} error={err("password")} hint="At least 8 characters" /></div>}
             </div>
           )}
-          <label className="mt-4 flex cursor-pointer items-center gap-3 text-sm">
-            <input type="checkbox" className="h-5 w-5 accent-[var(--color-accent-ink)]" checked={optIn} onChange={(e) => setOptIn(e.target.checked)} /> Email me about new products and offers
-          </label>
+          {!features.cartReminders && (
+            <label className="mt-4 flex cursor-pointer items-center gap-3 text-sm">
+              <input type="checkbox" className="h-5 w-5 accent-[var(--color-accent-ink)]" checked={optIn} onChange={(e) => setOptIn(e.target.checked)} /> Email me about new products and offers
+            </label>
+          )}
         </Section>
       </div>
 

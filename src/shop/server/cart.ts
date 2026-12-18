@@ -4,7 +4,7 @@ import { resolveCustomization, parseCustomizationOptions } from "@/shop/lib/cust
 import { round2 } from "@/shop/lib/money";
 import { customPrintLabels } from "@/shop/lib/custom-print";
 import { effectiveTiers } from "@/shop/lib/bulk";
-import { computeTotals, type BulkTier, type CouponRule, type Totals } from "@/shop/lib/pricing";
+import { computeTotals, normalisePrepaid, type BulkTier, type CouponRule, type PrepaidDiscount, type Totals } from "@/shop/lib/pricing";
 import { stateCode } from "@/shop/lib/india";
 import type { PaymentMethod } from "@/shop/lib/payment";
 import type { CartLineView, CustomizationInput } from "@/shop/lib/types";
@@ -26,6 +26,13 @@ import { findMethod } from "./shipping";
 export { GUEST_COOKIE } from "@/shop/cookies";
 import { GUEST_COOKIE } from "@/shop/cookies";
 export const MAX_LINE_QTY = 99;
+
+/** The store's "discount for paying online", or null when it is off (or online payment is unavailable). */
+export function prepaidRule(settings: Awaited<ReturnType<typeof getSettings>>): PrepaidDiscount | null {
+  const p = settings.payments;
+  if (!p.prepaidDiscountEnabled || !onlinePaymentsAvailable(settings)) return null;
+  return normalisePrepaid({ type: p.prepaidDiscountType, value: p.prepaidDiscountValue, maxDiscount: p.prepaidDiscountMax || null });
+}
 
 export async function getOwnerKey(create = false): Promise<string | null> {
   const customer = await getCustomer();
@@ -216,6 +223,7 @@ export async function getCartView(opts: { ownerKey?: string | null; shippingMeth
     shipping: { id: method.id, label: method.label, rate: method.rate, freeAbove: method.freeAbove },
     paymentMethod: opts.paymentMethod ?? null,
     codFee: settings.payments.codFee,
+    prepaidDiscount: prepaidRule(settings),
     pricesIncludeTax: settings.tax.pricesIncludeTax,
     shippingGstRate: settings.tax.shippingGstRate,
     storeStateCode: stateCode(settings.store.state),
@@ -319,8 +327,9 @@ export async function setSavedForLater(itemId: string, saved: boolean) {
   must(await db().from("shop_cart_items").update({ saved_for_later: saved }).eq("id", item.id), "save for later");
 }
 
-export async function setCartCoupon(code: string | null) {
-  const ownerKey = await getOwnerKey(true);
+export async function setCartCoupon(code: string | null, owner?: string) {
+  // Pass the owner key when it was just created in this request (a new guest cookie isn't readable yet).
+  const ownerKey = owner ?? (await getOwnerKey(true));
   const id = (await cartId(ownerKey!, true))!;
   if (code) {
     const customer = await getCustomer();
@@ -335,7 +344,8 @@ export async function clearCart(ownerKey: string) {
   const id = await cartId(ownerKey, false);
   if (!id) return;
   await db().from("shop_cart_items").delete().eq("cart_id", id).eq("saved_for_later", false);
-  await db().from("shop_carts").update({ coupon_code: null }).eq("id", id);
+  // Ordered: the next cart starts fresh, so it can get its own (single) reminder.
+  await db().from("shop_carts").update({ coupon_code: null, reminder_sent_at: null, reminder_token_hash: null, reminder_coupon: null, recovered_at: null }).eq("id", id);
 }
 
 /** After sign-in: move the guest cart and wishlist into the customer's account, then forget the guest cookie. */

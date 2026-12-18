@@ -74,7 +74,23 @@ export const paymentSettingsSchema = z.object({
   partialCodAdvancePercent: z.number().int().min(10).max(90).default(50),
   /** Minutes an unpaid online order holds its stock before it is released. */
   pendingPaymentMinutes: z.number().int().min(10).max(1440).default(45),
-});
+  /** Open Razorpay Checkout with UPI first (QR on desktop, UPI apps on phones). */
+  upiFirst: z.boolean().default(false),
+  /** "Discount for paying online": applied only when the whole order is paid online. */
+  prepaidDiscountEnabled: z.boolean().default(false),
+  prepaidDiscountType: z.enum(["percent", "fixed"]).default("percent"),
+  /** % (up to 50) or ₹ off the items. */
+  prepaidDiscountValue: z.number().min(0).max(100000).default(5),
+  /** Cap in ₹ for a % discount (0 = no cap). */
+  prepaidDiscountMax: z.number().min(0).max(100000).default(100),
+  /** Ask COD / partial-COD customers to confirm their order (WhatsApp/SMS, or email when neither is set up). */
+  codConfirmEnabled: z.boolean().default(false),
+  /** Unconfirmed COD orders are flagged in the admin after this many hours. */
+  codConfirmFlagHours: z.number().int().min(1).max(168).default(12),
+  /** Cancel unconfirmed full-COD orders after this many hours (0 = never). */
+  codAutoCancelHours: z.number().int().min(0).max(336).default(0),
+}).refine((p) => p.prepaidDiscountType !== "percent" || p.prepaidDiscountValue <= 50, { path: ["prepaidDiscountValue"], message: "A percentage discount can be at most 50%" })
+  .refine((p) => !p.codAutoCancelHours || p.codAutoCancelHours > p.codConfirmFlagHours, { path: ["codAutoCancelHours"], message: "Cancel after more hours than the flag (or 0 = never)" });
 
 export const policySettingsSchema = z.object({
   returns: str(
@@ -133,6 +149,18 @@ export const storefrontSettingsSchema = z.object({
   customPrintColours: z.array(z.string().trim().min(1).max(30)).min(1).max(30).default(["Black", "White", "Grey", "Red", "Blue", "Orange"]),
   /** Quote-to-order pay links (/pay/<secret>) created from Admin → Pay links. */
   payLinksEnabled: z.boolean().default(false),
+  /** Fill city and state from the PIN code at checkout (the customer can still edit them). */
+  pinAutofill: z.boolean().default(false),
+  /** Sign in / check out with a 6-digit code sent by email (and SMS/WhatsApp when set up). Password sign-in stays. */
+  otpLoginEnabled: z.boolean().default(false),
+  /** One reminder for carts left without an order (email; WhatsApp too when set up and the customer agreed). */
+  abandonedCartEnabled: z.boolean().default(false),
+  /** Hours of inactivity before the reminder is sent. */
+  abandonedCartHours: z.number().int().min(1).max(168).default(4),
+  /** Single-use coupon in the reminder: % off (0 = no coupon). */
+  abandonedCartCouponPercent: z.number().int().min(0).max(50).default(0),
+  /** Days the reminder coupon stays valid. */
+  abandonedCartCouponDays: z.number().int().min(1).max(60).default(7),
 });
 
 export const settingsSchemas = {

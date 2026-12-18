@@ -3,7 +3,19 @@
 import { api } from "../api";
 
 /** Opens Razorpay Checkout (UPI, cards, net banking, wallets) and reports the result to our server for verification. */
-type PaymentInfo = { keyId: string; orderId: string; amount: number; currency: "INR"; name: string; description: string; prefill: { name: string; email: string; contact: string } };
+type PaymentInfo = { keyId: string; orderId: string; amount: number; currency: "INR"; name: string; description: string; prefill: { name: string; email: string; contact: string }; upiFirst?: boolean };
+
+/**
+ * UPI-first: a "Pay using UPI" block at the top of Razorpay Checkout. Razorpay itself shows a QR
+ * code on computers and the customer's UPI apps (intent) on phones; the other methods stay below.
+ */
+export const UPI_FIRST_CONFIG = {
+  display: {
+    blocks: { upi: { name: "Pay using UPI", instruments: [{ method: "upi" }] } },
+    sequence: ["block.upi"],
+    preferences: { show_default_blocks: true },
+  },
+};
 
 declare global {
   interface Window {
@@ -49,6 +61,7 @@ export async function payWithRazorpay(p: PaymentInfo): Promise<PayOutcome> {
       description: p.description,
       prefill: p.prefill,
       theme: { color: "#ff6a13" },
+      ...(p.upiFirst ? { config: UPI_FIRST_CONFIG } : {}),
       retry: { enabled: true, max_count: 3 },
       handler: async (r: { razorpay_order_id: string; razorpay_payment_id: string; razorpay_signature: string }) => {
         try {

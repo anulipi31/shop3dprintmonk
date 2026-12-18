@@ -36,6 +36,14 @@ export type OrderRow = {
   status: OrderStatus; payment_status: PaymentStatus; payment_method: PaymentMethod; advance_amount: number;
   /** Set when the order was paid through a quote pay link (Phase 2). */
   pay_link_id?: string | null;
+  /** COD confirmation (Phase 3): pending → confirmed / cancelled; flagged when nobody confirmed in time. */
+  cod_confirm_status?: "pending" | "confirmed" | "cancelled" | null;
+  cod_confirm_channel?: string | null;
+  cod_confirm_sent_at?: string | null;
+  cod_confirmed_at?: string | null;
+  cod_confirm_flagged_at?: string | null;
+  /** Discount for paying online (included in discount_total). */
+  prepaid_discount?: number;
   shipping_address: notify.EmailOrder["shipping_address"]; billing_address: notify.EmailOrder["shipping_address"];
   gstin: string | null; business_name: string | null; shipping_method: string; shipping_method_label: string | null;
   estimated_delivery_from: string | null; estimated_delivery_to: string | null;
@@ -54,7 +62,7 @@ function normalize(o: OrderRow): OrderRow {
   const n = (v: unknown) => Number(v ?? 0);
   return {
     ...o,
-    advance_amount: n(o.advance_amount), subtotal: n(o.subtotal), discount_total: n(o.discount_total), shipping_total: n(o.shipping_total), cod_fee: n(o.cod_fee), tax_total: n(o.tax_total), grand_total: n(o.grand_total),
+    advance_amount: n(o.advance_amount), subtotal: n(o.subtotal), discount_total: n(o.discount_total), shipping_total: n(o.shipping_total), cod_fee: n(o.cod_fee), tax_total: n(o.tax_total), grand_total: n(o.grand_total), prepaid_discount: n(o.prepaid_discount),
     items: (o.items ?? []).map((i) => ({ ...i, unit_price: n(i.unit_price), line_subtotal: n(i.line_subtotal), discount: n(i.discount), tax_rate: n(i.tax_rate), tax_amount: n(i.tax_amount), line_total: n(i.line_total) })),
     events: (o.events ?? []).sort((a, b) => a.created_at.localeCompare(b.created_at)),
     shipments: (o.shipments ?? []).sort((a, b) => a.created_at.localeCompare(b.created_at)),
@@ -120,6 +128,11 @@ async function afterConfirmed(o: OrderRow, paid: boolean) {
     notify.sendAdminNewOrder(email, adminOrderUrl(o)),
     checkLowStock(o.items.map((i) => i.variant_id).filter(Boolean) as string[]),
   ]);
+  // Cash due on delivery (COD, or partial COD once the advance is in): ask the customer to confirm.
+  if (o.payment_status === "cod_pending") {
+    const { startCodConfirmation } = await import("./cod-confirm");
+    await startCodConfirmation(o.id).catch((e) => console.error("[shop] COD confirmation failed:", e));
+  }
 }
 
 export async function confirmCodOrder(orderId: string) {

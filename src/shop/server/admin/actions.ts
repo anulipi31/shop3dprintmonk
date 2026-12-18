@@ -477,3 +477,23 @@ export async function revokeAdminSessionsAction(id: string) {
     return { message: "Sessions signed out.", entity: "admin", entityId: target };
   });
 }
+
+// ── COD confirmation (Phase 3) ────────────────────────────────────────────
+export async function codConfirmAction(orderId: string) {
+  return adminAction("orders", "order.cod_confirmed", async () => {
+    const { confirmByAdmin } = await import("../cod-confirm");
+    const row = await confirmByAdmin(uuid.parse(orderId));
+    if (!row) throw new ShopError("This order isn't waiting for confirmation.", 409);
+    revalidateAdmin();
+    return { message: "Marked as confirmed.", entity: "order", entityId: orderId };
+  });
+}
+
+export async function codResendAction(orderId: string) {
+  return adminAction("orders", "order.cod_confirm_resent", async () => {
+    const { resendCodConfirmation } = await import("../cod-confirm");
+    if (!(await resendCodConfirmation(uuid.parse(orderId)))) throw new ShopError("This order isn't waiting for confirmation.", 409);
+    revalidateAdmin();
+    return { message: "Confirmation request sent again.", entity: "order", entityId: orderId };
+  });
+}

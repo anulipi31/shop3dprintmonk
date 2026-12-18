@@ -207,7 +207,8 @@ curl -s https://www.3dprintmonk.com/shop/api/cron -H "Authorization: Bearer $CRO
 ```
 
 It releases stock from unpaid orders (after checking Razorpay), syncs Delhivery tracking, and cleans up expired sessions,
-tokens, abandoned guest carts and unbought custom-print uploads (§3.10). Keep the existing daily `/api/cron/cleanup-uploads` job too.
+tokens, abandoned guest carts and unbought custom-print uploads (§3.10). When switched on (§3.11) it also flags or
+cancels unconfirmed COD orders and sends abandoned-cart reminders. Keep the existing daily `/api/cron/cleanup-uploads` job too.
 
 ### 3.6 Email
 
@@ -407,6 +408,95 @@ pay links; catalogue orders behave exactly as before.
    "paid", second payment impossible; the order has the quote items. Cancel another link → its page says
    cancelled.
 
+### 3.11 Checkout and payment (Phase 3)
+
+Every feature below is **off by default**. Switch them on in **Admin → Store settings** (Payments and
+Storefront sections). Features that need an outside service stay off until its environment variables
+are set, and **Integrations** shows "not configured" for each missing one.
+
+| Feature | Setting(s) | Needs |
+| --- | --- | --- |
+| UPI first in the Razorpay window | Payments → *Show UPI first* | Razorpay keys |
+| Discount for paying online | Payments → *Discount for paying online* (₹ or %, max ₹) | Razorpay keys |
+| COD confirmation | Payments → *Ask COD customers to confirm*, *flag after X h*, *auto-cancel after Y h* (0 = off) | Nothing (email); WhatsApp/SMS optional |
+| PIN code autofill | Storefront → *Fill city and state from the PIN code* | Nothing (state); `PINCODE_LOOKUP_URL` for the city |
+| One-time code sign-in | Storefront → *Sign in with a one-time code* | Nothing (email); WhatsApp/SMS for mobile codes |
+| Abandoned cart reminder | Storefront → *Abandoned cart reminders*, *after N hours*, *coupon % / days* | Nothing (email); WhatsApp optional |
+
+**UPI first.** When Razorpay is configured and the setting is on, the checkout passes Razorpay a
+display `config` that puts a "Pay using UPI" block first (QR code on desktop, UPI app buttons on mobile —
+Razorpay's own UPI flow). Other methods stay available below it. No separate gateway.
+
+**Discount for paying online.** Applied in `computeTotals` only when the payment method is `razorpay`
+(not COD, not partial COD), after bulk tiers, bundles and coupons, on what the items still cost, then
+capped. It is spread over the lines (so GST is worked out on the discounted price) and stored in
+`shop_orders.prepaid_discount` (a database check refuses it on non-online orders). It never makes a
+customer lose free shipping — the free-shipping threshold ignores it. The checkout shows "Save ₹X" on
+the online option; the cart, order pages, invoices and emails show it as its own line. Percent is
+limited to 50%.
+
+**COD confirmation.** After a COD or partial-COD order is placed (or its advance is paid), the customer
+gets a message asking them to confirm: WhatsApp template first, then MSG91 SMS, otherwise an email. The
+message has a link to `/confirm/<token>` (only the token's hash is stored; opening the link changes
+nothing — the customer taps *Confirm my order*, a POST). With the WhatsApp webhook set up they can also
+just reply **YES** (or **NO**, which flags the order for a call). Order pages show the same button.
+In the admin, orders list filters *Awaiting COD confirmation* / *COD unconfirmed*, and each order has a
+panel with *Mark confirmed* and *Resend request*. The cron flags orders still unconfirmed after X hours;
+if *auto-cancel* is set (Y > X), full-COD orders still unconfirmed after Y hours are cancelled (stock
+released, customer emailed). Partial-COD orders are never auto-cancelled (an advance was paid) — only flagged.
+
+**PIN code autofill.** Typing a valid PIN fills the state from the PIN prefix (offline table of postal
+circles). With `PINCODE_LOOKUP_URL` set, `/api/pincode?place=1` also asks the lookup service (4 s timeout,
+cached in memory and in `shop_pincode_cache` for 30 days) and fills the city. Only empty fields, or ones
+still holding the last filled value, are changed — the customer's own edits win.
+
+**One-time code sign-in.** The sign-in page gets *Password* / *One-time code* tabs, and checkout offers
+"Get a one-time sign-in code". Codes are 6 digits, valid 10 minutes, 5 wrong tries then the code is
+burnt (`shop_login_code_check`, atomic under a row lock), stored only as salted SHA-256 hashes
+(`shop_login_codes`). Limits (durable, `shop_rate_limits`): 6 sends per IP / 10 min, 3 per address /
+15 min, 30 s between codes, 10 checks per address / 15 min. Email codes sign in, or create a verified
+account; mobile codes (when a messaging provider with an OTP template is set up) only sign in an
+existing account with that mobile, and the answer never reveals whether one exists. Password sign-in is
+unchanged.
+
+**Abandoned cart reminder.** A cart is eligible when the shopper is signed in, or typed an email/mobile
+at checkout **and** ticked the marketing box (its wording says one cart reminder may be sent). Unticking
+clears the saved contact. The cron sends **one** reminder per cart once it has been idle N hours (and
+is under 7 days old): an email, plus WhatsApp if the shopper also ticked *Also send on WhatsApp* and a
+`cart_reminder` template is configured. Optionally a single-use coupon (`CART-XXXXXXXX`, % off, one use,
+expires after the set days) is created and applied by the link. It is skipped when the address
+unsubscribed from the newsletter, opted out of cart reminders, or an order was placed since. Links:
+`/cart/restore/<token>` (restores the items into whoever opens it — the page's script does it by POST,
+so link previews do nothing) and `/cart/unsubscribe/<token>` (button → `shop_cart_reminder_optouts`,
+stores only hashes). After an order the cart's reminder state resets.
+
+**WhatsApp setup.** Create templates in WhatsApp Manager (variable order in `.env.example`), set
+`WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID` and the template names. For YES/NO replies, set
+`WHATSAPP_APP_SECRET` and `WHATSAPP_VERIFY_TOKEN`, then add the webhook
+`<NEXT_PUBLIC_SHOP_URL>/api/messaging/whatsapp` with that verify token and subscribe to `messages`.
+Every incoming request is checked against `X-Hub-Signature-256`; each message is handled once.
+User text (names) is stripped of control characters and trimmed before it goes into any template.
+
+**SMS (MSG91) setup.** Set `MSG91_AUTH_KEY` and the Flow template ids (DLT-approved); variables are sent
+as `var1`, `var2`… in the same order as WhatsApp. SMS is used when WhatsApp isn't configured or fails.
+
+**Manual test (staging, test keys):**
+1. Payments: turn on *Show UPI first* and *Discount for paying online* (5%, max ₹100). Checkout shows
+   "Save ₹…" on *Pay by UPI or online*; the summary shows *Online payment discount*; switch to COD → it
+   disappears. Pay with Razorpay test UPI → the UPI block is first; the invoice shows the discount line.
+2. Turn on *Ask COD customers to confirm* (flag after 1 h). Place a COD order → an email/WhatsApp with
+   the confirm link arrives → open it → *Confirm my order* → admin order panel shows *COD confirmed*.
+   Place another, set `cod_confirm_sent_at` back 2 h in Supabase, run the cron → orders list shows
+   *COD unconfirmed*. With *auto-cancel* 3 h and 4 h old → the cron cancels it and releases stock.
+3. Turn on *Fill city and state from the PIN code*. Type `400001` → state becomes Maharashtra (and
+   city Mumbai with `PINCODE_LOOKUP_URL`). Edit the city → typing the PIN again keeps your edit.
+4. Turn on *Sign in with a one-time code*. Sign in → *One-time code* → enter your email → enter the
+   code from the email. Five wrong codes → "Too many wrong codes". Password sign-in still works.
+5. Turn on *Abandoned cart reminders* (after 1 h, 10% coupon). As a guest, add an item, type your email
+   at checkout, tick the marketing box, leave. Set the cart's `updated_at` back 2 h, run the cron →
+   reminder email with a code → the link restores the cart with the coupon applied. *Don't send me
+   cart reminders* → button → no further reminders to that address.
+
 ## 4. Environment variables (shop)
 
 All documented in `.env.example`. ★ = secret.
@@ -423,6 +513,11 @@ All documented in `.env.example`. ★ = secret.
 | `RAZORPAY_WEBHOOK_SECRET` ★ | online payments | Webhook signature secret |
 | `DELHIVERY_API_TOKEN` ★ / `DELHIVERY_API_BASE` / `DELHIVERY_WEBHOOK_SECRET` ★ | Delhivery | Live tracking (and optional scan-push webhook) |
 | `SHIPROCKET_EMAIL` / `SHIPROCKET_PASSWORD` ★ / `SHIPROCKET_PICKUP_LOCATION` / `SHIPROCKET_PICKUP_PINCODE` | optional | Shiprocket API user |
+| `WHATSAPP_ACCESS_TOKEN` ★ / `WHATSAPP_PHONE_NUMBER_ID` / `WHATSAPP_API_BASE` / `WHATSAPP_TEMPLATE_LANGUAGE` | optional | WhatsApp Cloud API (COD confirmation, one-time codes, cart reminders) |
+| `WHATSAPP_TEMPLATE_COD_CONFIRM` / `WHATSAPP_TEMPLATE_OTP` / `WHATSAPP_TEMPLATE_CART_REMINDER` | optional | Approved template names (empty = don't use WhatsApp for it) |
+| `WHATSAPP_APP_SECRET` ★ / `WHATSAPP_VERIFY_TOKEN` ★ | optional | Incoming YES/NO replies webhook (signature + verify token) |
+| `MSG91_AUTH_KEY` ★ / `MSG91_API_BASE` / `MSG91_TEMPLATE_COD_CONFIRM` / `MSG91_TEMPLATE_OTP` | optional | SMS fallback (Flow templates) |
+| `PINCODE_LOOKUP_URL` | optional | PIN → city lookup URL with `{pin}`; state works offline without it |
 | Existing: `NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` ★, `RESEND_API_KEY` ★, `EMAIL_FROM`, `BUSINESS_NOTIFICATION_EMAIL`, `IP_HASH_SALT` ★, `CRON_SECRET` ★ | yes | Shared with the main site |
 
 Use separate Supabase projects and Razorpay **test** keys for development/staging, and live keys only
@@ -489,6 +584,11 @@ it repairs them.
   units, transforms, limits), custom print pricing and quote fallbacks, pay link totals, states and validation.
 - `supabase/tests/custom-print.test.sql` — custom print price/owner/status checks in `shop_place_order`,
   single use after payment, pay link expiry / one live order / used after payment, cleanup function.
+- `src/shop/lib/phase3.test.ts` — online-payment discount (online only, %/₹, cap, after coupons and
+  bulk tiers, spread over lines, free shipping kept, unsafe settings refused), template text cleaning,
+  YES/NO replies, mobile formats, one-time code rules, PIN → state.
+- `supabase/tests/phase3.test.sql` — RLS on the new tables, `shop_login_code_check` (right code once,
+  attempt limit burns the code, expired), online-discount and COD-confirmation constraints.
 - `src/shop/server/server.test.ts` — scrypt hashing, Razorpay checkout & webhook signatures,
   invoice amount-in-words, delivery estimates, role permissions (incl. `quotes` for pay links).
 - The SQL functions were exercised against PostgreSQL 16 (idempotent checkout, out-of-stock
@@ -508,7 +608,10 @@ tracking, mark shipped/delivered → customer timeline → refund → stock rest
 | Razorpay | UPI / cards / net banking / wallets, refunds | Key id, key secret, webhook secret |
 | Delhivery | Live shipment tracking | API token (+ optional webhook secret) |
 | Shiprocket *(optional)* | Courier serviceability, AWB generation | API user email/password, pickup location |
-| Cron runner | Releasing unpaid stock, clean-up | `CRON_SECRET` (existing) |
+| WhatsApp Cloud API *(optional)* | COD confirmation, one-time codes, cart reminders, YES/NO replies | Access token, phone number id, template names, app secret, verify token |
+| MSG91 *(optional)* | SMS fallback for COD confirmation and one-time codes | Auth key, Flow template ids |
+| PIN lookup *(optional)* | City from PIN code at checkout | `PINCODE_LOOKUP_URL` (free postal API) |
+| Cron runner | Releasing unpaid stock, clean-up, COD confirmation flags, cart reminders | `CRON_SECRET` (existing) |
 
 ## 8. Known limitations / next steps
 

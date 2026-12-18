@@ -34,6 +34,7 @@ const SIGNED_EXEMPT = new Set([
   // Server-to-server, authenticated by HMAC / bearer secrets instead of browser cookies.
   "shop/api/payments/razorpay/webhook/route.ts",
   "shop/api/shipping/delhivery/webhook/route.ts",
+  "shop/api/messaging/whatsapp/route.ts",
 ]);
 function routeFiles(dir: string): string[] {
   return readdirSync(dir).flatMap((n) => {

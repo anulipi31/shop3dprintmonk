@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { CodConfirmPanel } from "@/shop/components/admin/CodConfirmPanel";
 import { notFound } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
 import { PageTitle } from "@/shop/components/admin/kit";
@@ -52,7 +53,7 @@ export default async function AdminOrder({ params }: { params: Promise<{ id: str
         actions={<><Badge tone={statusTone(o.status) as Tone}>{ORDER_STATUS_LABEL[o.status]}</Badge><Badge tone={statusTone(o.payment_status) as Tone}>{paymentStatusLabel(o)}</Badge></>}
       />
       <div className="grid items-start gap-6 xl:grid-cols-[1fr_400px]">
-        <div className="space-y-6">
+        <div className="min-w-0 space-y-6">
           <section className="card overflow-x-auto p-5">
             <h2 className="font-bold">Items</h2>
             <table className="mt-3 w-full min-w-[560px] text-sm">
@@ -82,7 +83,8 @@ export default async function AdminOrder({ params }: { params: Promise<{ id: str
             </table>
             <dl className="ml-auto mt-4 max-w-xs space-y-1 text-sm">
               <Row k="Subtotal" v={formatINR(o.subtotal)} />
-              {o.discount_total > 0 && <Row k="Discount" v={`−${formatINR(o.discount_total)}`} />}
+              {o.discount_total - (o.prepaid_discount ?? 0) > 0.004 && <Row k="Discount" v={`−${formatINR(Math.round((o.discount_total - (o.prepaid_discount ?? 0)) * 100) / 100)}`} />}
+              {(o.prepaid_discount ?? 0) > 0.004 && <Row k="Online payment discount" v={`−${formatINR(o.prepaid_discount ?? 0)}`} />}
               <Row k={`Shipping (${o.shipping_method_label ?? o.shipping_method})`} v={formatINR(o.shipping_total)} />
               {o.cod_fee > 0 && <Row k="COD fee" v={formatINR(o.cod_fee)} />}
               <Row k="Grand total" v={formatINR(o.grand_total)} bold />
@@ -139,6 +141,9 @@ export default async function AdminOrder({ params }: { params: Promise<{ id: str
             {o.refunds.length > 0 && <ul className="mt-3 space-y-1">{o.refunds.map((r) => <li key={r.id}>Refund {formatINR(r.amount)} · {r.status} · {r.reason}</li>)}</ul>}
           </section>
 
+          {o.cod_confirm_status && (
+            <CodConfirmPanel orderId={o.id} status={o.cod_confirm_status} channel={o.cod_confirm_channel ?? null} sentAt={o.cod_confirm_sent_at ?? null} confirmedAt={o.cod_confirmed_at ?? null} flaggedAt={o.cod_confirm_flagged_at ?? null} open={!["cancelled", "refunded", "delivered"].includes(o.status)} />
+          )}
           <section className="card p-5 text-sm">
             <h2 className="font-bold">History</h2>
             <ol className="mt-3 space-y-3">

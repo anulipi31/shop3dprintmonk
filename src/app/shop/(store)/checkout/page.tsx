@@ -3,6 +3,8 @@ import { CheckoutForm, type SavedAddress } from "@/shop/components/checkout/Chec
 import { noIndex } from "@/shop/seo";
 import { getCustomer } from "@/shop/server/auth/customer";
 import { db } from "@/shop/server/db";
+import { canMessage } from "@/shop/server/messaging";
+import { otpPhoneAvailable } from "@/shop/server/otp";
 import { getSettings } from "@/shop/server/settings";
 
 export const metadata = noIndex("Checkout");
@@ -29,6 +31,12 @@ export default async function CheckoutPage() {
         addresses={addresses}
         gstEnabled={settings.tax.enableGstInvoice}
         codFee={settings.payments.codFee}
+        features={{
+          pinAutofill: settings.storefront.pinAutofill,
+          otp: { enabled: settings.storefront.otpLoginEnabled, phone: otpPhoneAvailable() },
+          cartReminders: settings.storefront.abandonedCartEnabled,
+          whatsappReminder: settings.storefront.abandonedCartEnabled && canMessage("cart_reminder"),
+        }}
       />
     </div>
   );

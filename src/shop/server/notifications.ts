@@ -30,6 +30,8 @@ export type EmailOrder = {
   cod_fee: number;
   /** Partial COD: the part paid online (0 for other methods). */
   advance_amount?: number;
+  /** Discount for paying online (part of discount_total). */
+  prepaid_discount?: number;
   tax_total: number;
   coupon_code: string | null;
   shipping_address: { fullName: string; line1: string; line2?: string | null; city: string; state: string; pincode: string; phone: string };
@@ -60,7 +62,7 @@ function itemsTable(o: EmailOrder) {
   const sum = (label: string, v: number, bold = false) =>
     `<tr><td colspan="2" style="padding:4px 0;font-size:14px;${bold ? "font-weight:700" : "color:#6b5d53"}">${esc(label)}</td><td style="padding:4px 0;font-size:14px;text-align:right;${bold ? "font-weight:700" : ""}">${formatINR(v)}</td></tr>`;
   return `<table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:16px 0">${lines}
-${sum("Subtotal", o.subtotal)}${o.discount_total > 0 ? sum(`Discount${o.coupon_code ? ` (${o.coupon_code})` : ""}`, -o.discount_total) : ""}
+${sum("Subtotal", o.subtotal)}${o.discount_total - (o.prepaid_discount ?? 0) > 0.004 ? sum(`Discount${o.coupon_code ? ` (${o.coupon_code})` : ""}`, -(o.discount_total - (o.prepaid_discount ?? 0))) : ""}${(o.prepaid_discount ?? 0) > 0.004 ? sum("Online payment discount", -(o.prepaid_discount ?? 0)) : ""}
 ${sum(`Shipping${o.shipping_method_label ? ` — ${o.shipping_method_label}` : ""}`, o.shipping_total)}${o.cod_fee > 0 ? sum("Cash on delivery fee", o.cod_fee) : ""}
 ${sum("Total (incl. GST)", o.grand_total, true)}<tr><td colspan="3" style="font-size:12px;color:#6b5d53;padding-top:2px">Includes GST of ${formatINR(o.tax_total)}</td></tr></table>`;
 }
@@ -73,9 +75,10 @@ async function adminRecipients() {
   return s.notifications.adminEmails.length ? s.notifications.adminEmails : serverEnv.businessNotificationEmails;
 }
 
-async function toCustomer(to: string, subject: string, title: string, body: string, text: string): Promise<SendResult> {
+async function toCustomer(to: string, subject: string, title: string, body: string, text: string, opts: { always?: boolean } = {}): Promise<SendResult> {
   const s = await getSettings();
-  if (!s.notifications.customerEmails) return { ok: false, error: "customer emails disabled in settings" };
+  // Sign-in codes are always sent: the customer can't sign in without them.
+  if (!s.notifications.customerEmails && !opts.always) return { ok: false, error: "customer emails disabled in settings" };
   const support = s.store.supportEmail || s.store.email;
   const res = await sendEmail({
     to: [to],
@@ -285,4 +288,51 @@ export async function sendBulkQuoteEmails(q: { reference: string; product: strin
     `We received your bulk request ${q.reference} for ${q.quantity} × ${q.product}. We'll reply with a quotation soon.`,
   );
   return { business, customer };
+}
+
+// ── Phase 3: COD confirmation, sign-in codes, cart reminders ───────────────
+export function sendCodConfirmRequest(o: { email: string; customerName: string; orderNumber: string; amount: string; link: string }) {
+  return toCustomer(
+    o.email,
+    `Please confirm your cash-on-delivery order ${o.orderNumber}`,
+    "Please confirm your order",
+    p(`Hi ${esc(o.customerName.split(" ")[0])},`) +
+      p(`Thanks for your cash-on-delivery order <strong>${esc(o.orderNumber)}</strong>. Please confirm it so we can start printing — you'll pay <strong>${esc(o.amount)}</strong> when it arrives.`) +
+      btn(o.link, "Confirm my order") +
+      small("Didn't place this order? Just ignore this email and it won't be sent."),
+    `Please confirm your cash-on-delivery order ${o.orderNumber} (${o.amount} on delivery): ${o.link}`,
+  );
+}
+
+export function sendLoginCode(to: string, code: string, minutes: number) {
+  return toCustomer(
+    to,
+    `${code} is your 3D PRINTMONK sign-in code`,
+    "Your sign-in code",
+    p("Use this code to sign in to the 3D PRINTMONK Shop:") +
+      `<p style="font-size:32px;font-weight:700;letter-spacing:8px;margin:16px 0;font-family:monospace">${esc(code)}</p>` +
+      small(`It expires in ${minutes} minutes and works once. If you didn't ask for it, you can ignore this email — nobody can sign in without the code.`),
+    `Your sign-in code is ${code}. It expires in ${minutes} minutes.`,
+    { always: true },
+  );
+}
+
+export function sendCartReminder(r: { email: string; name: string | null; items: { name: string; quantity: number }[]; link: string; unsubscribe: string; coupon: { code: string; percent: number; until: string } | null }) {
+  const list = r.items.slice(0, 6).map((i) => `<li>${esc(i.name)}${i.quantity > 1 ? ` × ${esc(i.quantity)}` : ""}</li>`).join("");
+  const more = r.items.length > 6 ? `<li>and ${r.items.length - 6} more</li>` : "";
+  const offer = r.coupon
+    ? p(`Here's <strong>${esc(r.coupon.percent)}% off</strong> to finish your order: use code <strong>${esc(r.coupon.code)}</strong> (valid until ${esc(r.coupon.until)}, one use). The link below applies it for you.`)
+    : "";
+  return toCustomer(
+    r.email,
+    "You left something in your cart",
+    "Your cart is waiting",
+    p(`Hi ${esc((r.name ?? "").split(" ")[0] || "there")},`) +
+      p("You left these in your cart — they're still there when you're ready:") +
+      `<ul>${list}${more}</ul>` +
+      offer +
+      btn(r.link, "Back to my cart") +
+      small(`We send one reminder only. <a href="${esc(r.unsubscribe)}">Don't send me cart reminders</a>.`),
+    `You left something in your cart: ${r.link}${r.coupon ? ` — code ${r.coupon.code} for ${r.coupon.percent}% off` : ""}. Stop cart reminders: ${r.unsubscribe}`,
+  );
 }

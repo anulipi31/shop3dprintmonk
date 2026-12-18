@@ -7,7 +7,7 @@ import { advanceSplit, onlineAmountDue, type PaymentMethod } from "@/shop/lib/pa
 import type { CheckoutInput } from "@/shop/lib/validation";
 import { getCustomer, registerCustomer, startCustomerSession } from "./auth/customer";
 import { randomToken, sha256 } from "./auth/crypto";
-import { getCartView, getOwnerKey, type CartView } from "./cart";
+import { getCartView, getOwnerKey, prepaidRule, type CartView } from "./cart";
 import { db, must, ShopError } from "./db";
 import { onlinePaymentsAvailable, shopEnv, shopIntegrations } from "./env";
 import { sendWelcomeVerification } from "./notifications";
@@ -28,16 +28,27 @@ export async function checkoutQuote(input: CheckoutQuoteInput) {
     .filter((m) => m.enabled)
     .map((m) => {
       const eta = deliveryEstimate(m, settings, { leadDays, local: service?.local });
-      const free = m.freeAbove != null && cart.totals.subtotal - cart.totals.discountTotal >= m.freeAbove;
+      const free = m.freeAbove != null && cart.totals.subtotal - cart.totals.discountTotal + cart.totals.prepaidDiscount >= m.freeAbove;
       return { id: m.id, label: m.label, rate: m.rate, free: free || cart.totals.shippingFreeReason === "coupon", etaFrom: eta.from, etaTo: eta.to };
     });
-  const codAllowed = codAvailability(settings, cart, service);
+  // The online-payment discount depends on the method, so price the other choice too when it's on.
+  const prepaidOn = !!prepaidRule(settings) && cart.lines.length > 0;
+  const other = prepaidOn
+    ? await getCartView({ shippingMethod: input.shippingMethod, state: input.state, paymentMethod: input.paymentMethod === "razorpay" ? "cod_advance" : "razorpay", couponCode: input.couponCode, email: input.email })
+    : null;
+  const offline = input.paymentMethod === "razorpay" && other ? other : cart; // totals without the online discount
+  const online = input.paymentMethod === "razorpay" ? cart : other;
+  const codAllowed = codAvailability(settings, offline, service);
   // Totals as they will be if the customer picks partial COD (the COD fee applies to it too).
   const codFee = cart.lines.length ? settings.payments.codFee : 0;
-  const partialTotal = round2(cart.totals.grandTotal - cart.totals.codFee + codFee);
-  const partial = partialCodAvailability(settings, cart, service);
+  const partialTotal = round2(offline.totals.grandTotal - offline.totals.codFee + codFee);
+  const partial = partialCodAvailability(settings, offline, service);
   const partialCod = { ...partial, percent: settings.payments.partialCodAdvancePercent, total: partialTotal, ...advanceSplit(partialTotal, settings.payments.partialCodAdvancePercent) };
-  return { cart, service, methods, cod: codAllowed, partialCod, razorpayAvailable: onlinePaymentsAvailable(settings) };
+  const p = settings.payments;
+  const prepaid = prepaidOn && online
+    ? { amount: online.totals.prepaidDiscount, label: p.prepaidDiscountType === "percent" ? `${p.prepaidDiscountValue}% off${p.prepaidDiscountMax > 0 ? ` (up to ${formatINR(p.prepaidDiscountMax)})` : ""}` : `${formatINR(p.prepaidDiscountValue)} off` }
+    : null;
+  return { cart, service, methods, cod: codAllowed, partialCod, razorpayAvailable: onlinePaymentsAvailable(settings), prepaid, upiFirst: p.upiFirst && onlinePaymentsAvailable(settings) };
 }
 
 /**
@@ -80,7 +91,7 @@ export type PlaceOrderResult = {
   orderNumber: string;
   accessKey: string;
   redirect: string;
-  payment: null | { provider: "razorpay"; keyId: string; orderId: string; amount: number; currency: "INR"; name: string; description: string; prefill: { name: string; email: string; contact: string } };
+  payment: null | { provider: "razorpay"; keyId: string; orderId: string; amount: number; currency: "INR"; name: string; description: string; prefill: { name: string; email: string; contact: string }; upiFirst?: boolean };
 };
 
 export async function placeOrder(input: CheckoutInput, ip: string): Promise<PlaceOrderResult> {
@@ -175,6 +186,7 @@ export async function placeOrder(input: CheckoutInput, ip: string): Promise<Plac
         tax_total: t.taxTotal,
         grand_total: t.grandTotal,
         advance_amount: input.paymentMethod === "cod_advance" ? advanceSplit(t.grandTotal, settings.payments.partialCodAdvancePercent).advance : 0,
+        prepaid_discount: t.prepaidDiscount,
         prices_include_tax: settings.tax.pricesIncludeTax,
         tax_breakdown: t.taxBreakdown,
         coupon_id: t.coupon?.applied ? (await couponId(t.coupon.code)) : null,
@@ -270,6 +282,7 @@ export async function startRazorpay(orderId: string): Promise<PlaceOrderResult> 
       name: settings.store.name,
       description: o.payment_method === "cod_advance" ? `Advance for order ${o.order_number}` : `Order ${o.order_number}`,
       prefill: { name: o.customer_name, email: o.email, contact: o.phone },
+      upiFirst: settings.payments.upiFirst,
     },
   };
 }

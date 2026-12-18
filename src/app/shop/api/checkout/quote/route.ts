@@ -19,7 +19,7 @@ export const POST = route(
   async (req) => {
     // Coupons are applied only through /api/cart/coupon (strictly rate-limited), never here.
     const q = await checkoutQuote({ ...schema.parse(await body(req)), couponCode: undefined });
-    return json({ cart: publicCart(q.cart), service: q.service, methods: q.methods, cod: q.cod, partialCod: q.partialCod, razorpayAvailable: q.razorpayAvailable });
+    return json({ cart: publicCart(q.cart), service: q.service, methods: q.methods, cod: q.cod, partialCod: q.partialCod, razorpayAvailable: q.razorpayAvailable, prepaid: q.prepaid, upiFirst: q.upiFirst });
   },
   { rate: ["quote", 120, 60_000] },
 );

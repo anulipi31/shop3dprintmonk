@@ -92,7 +92,7 @@ table{width:100%;border-collapse:collapse;margin-top:8px}th,td{border:1px solid 
 ${intra ? `<tr><td colspan="${cols - 1}" class="r">CGST</td><td class="r">${formatINR2(o.tax_breakdown?.cgst ?? o.tax_total / 2)}</td></tr><tr><td colspan="${cols - 1}" class="r">SGST</td><td class="r">${formatINR2(o.tax_breakdown?.sgst ?? o.tax_total / 2)}</td></tr>` : `<tr><td colspan="${cols - 1}" class="r">IGST</td><td class="r">${formatINR2(o.tax_breakdown?.igst ?? o.tax_total)}</td></tr>`}
 <tr class="tot"><td colspan="${cols - 1}" class="r">Grand total</td><td class="r">${formatINR2(o.grand_total)}</td></tr></tfoot></table></div>
 <p><strong>Amount in words:</strong> ${esc(amountInWords(o.grand_total))}</p>
-${o.coupon_code ? `<p class="m">Coupon applied: ${esc(o.coupon_code)} (discount ${formatINR2(o.discount_total)}).</p>` : ""}
+${o.coupon_code ? `<p class="m">Coupon applied: ${esc(o.coupon_code)} (discount ${formatINR2(o.discount_total - Number(o.prepaid_discount ?? 0))}).</p>` : ""}${Number(o.prepaid_discount ?? 0) > 0 ? `<p class="m">Online payment discount: ${formatINR2(Number(o.prepaid_discount))} (included in the line discounts).</p>` : ""}
 <p class="m">${inclusive ? "Prices are inclusive of GST." : "GST charged in addition to listed prices."} Whether tax is payable on reverse charge: No.</p>
 <div class="foot"><div>This is a computer-generated invoice and does not require a signature.</div><div style="text-align:right">For ${esc(s.legalName || s.name)}<br><br>Authorised signatory</div></div>
 </div></body></html>`;

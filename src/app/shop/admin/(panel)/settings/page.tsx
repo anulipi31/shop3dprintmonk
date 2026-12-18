@@ -4,6 +4,8 @@ import { SETTINGS_SECTIONS } from "@/shop/lib/settings-fields";
 import { Notice } from "@/shop/components/ui";
 import { requireAdminPage } from "@/shop/server/auth/admin";
 import { shopIntegrations } from "@/shop/server/env";
+import { channelsFor, messagingIntegrations } from "@/shop/server/messaging";
+import { pinLookupUrl } from "@/shop/server/pin-lookup";
 import { getSettings } from "@/shop/server/settings";
 import { integrations } from "@/lib/env";
 
@@ -20,7 +22,13 @@ export default async function SettingsAdmin() {
     ["Delhivery tracking", shopIntegrations.delhivery],
     ["Shiprocket (optional)", shopIntegrations.shiprocket],
     ["Private model storage (custom print)", integrations.database],
+    ["WhatsApp messages (Cloud API)", messagingIntegrations.whatsapp],
+    ["WhatsApp replies webhook", messagingIntegrations.whatsappInbound],
+    ["SMS (MSG91)", messagingIntegrations.sms],
+    ["PIN code → city lookup", Boolean(pinLookupUrl())],
   ] as const;
+  const templates = (["cod_confirm", "otp", "cart_reminder"] as const).map((k) => [k, channelsFor(k)] as const);
+  const anyMessaging = messagingIntegrations.whatsapp || messagingIntegrations.sms;
   return (
     <>
       <PageTitle title="Store settings" subtitle="Currency is Indian Rupees (INR). Secrets such as API keys are set as environment variables, never here." />
@@ -29,6 +37,11 @@ export default async function SettingsAdmin() {
         <ul className="mt-3 grid gap-2 text-sm sm:grid-cols-2">
           {checks.map(([label, ok]) => <li key={label} className="flex items-center gap-2"><span className={`h-2.5 w-2.5 rounded-full ${ok ? "bg-success" : "bg-amber-500"}`} />{label}: {ok ? "configured" : "not configured"}</li>)}
         </ul>
+        {anyMessaging && (
+          <p className="mt-3 text-xs text-muted">
+            Message templates: {templates.map(([k, ch]) => `${k.replace("_", " ")} — ${ch.length ? ch.join(" + ") : "not configured"}`).join(" · ")}
+          </p>
+        )}
         {!shopIntegrations.razorpay && <div className="mt-3"><Notice tone="warning">Set RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET and RAZORPAY_WEBHOOK_SECRET to accept online payments.</Notice></div>}
       </div>
       <div className="grid max-w-4xl gap-6">

@@ -26,6 +26,9 @@ export type PricingLine = {
 
 export type BulkTier = { minQty: number; percent: number };
 
+/** Store setting: ₹ or % off for paying the whole order online, with an optional cap (₹). */
+export type PrepaidDiscount = { type: "percent" | "fixed"; value: number; maxDiscount: number | null };
+
 export type CouponRule = {
   id: string;
   code: string;
@@ -59,6 +62,8 @@ export type PricingInput = {
   shipping: { id: string; label: string; rate: number; freeAbove: number | null } | null;
   paymentMethod: PaymentMethod | null;
   codFee: number;
+  /** "Discount for paying online": applied only when the whole order is paid online (razorpay). */
+  prepaidDiscount?: PrepaidDiscount | null;
   pricesIncludeTax: boolean;
   shippingGstRate: number;
   /** GST state codes. Same state → CGST + SGST, otherwise IGST. Unknown destination → intra-state estimate. */
@@ -93,6 +98,8 @@ export type Totals = {
   bundles: { id: string; name: string; sets: number; discount: number }[];
   /** Bulk quantity discounts applied (included in discountTotal). */
   bulkDiscount: number;
+  /** Discount for paying online (included in discountTotal). */
+  prepaidDiscount: number;
 };
 
 const taxOf = (amount: number, rate: number, inclusive: boolean) => (inclusive ? (amount * rate) / (100 + rate) : (amount * rate) / 100);
@@ -253,8 +260,14 @@ export function computeTotals(input: PricingInput): Totals {
     }
   }
   for (const l of lines) l.discount = round2(Math.min(l.lineSubtotal, (bulk.perLine.get(l.key) ?? 0) + (bundle.perLine.get(l.key) ?? 0) + (couponLines.get(l.key) ?? 0)));
+  // Online-payment discount last, on what the items cost after every other discount.
+  const prepaid = input.paymentMethod === "razorpay" ? prepaidAllocation(lines, input.prepaidDiscount ?? null) : new Map<string, number>();
+  for (const l of lines) l.discount = round2(Math.min(l.lineSubtotal, l.discount + (prepaid.get(l.key) ?? 0)));
+  const prepaidDiscount = round2([...prepaid.values()].reduce((s, v) => s + v, 0));
   const discountTotal = round2(lines.reduce((s, l) => s + l.discount, 0));
   const afterDiscount = round2(subtotal - discountTotal);
+  // Paying online must never cost free shipping: the threshold ignores the online-payment discount.
+  const forShipping = round2(afterDiscount + prepaidDiscount);
 
   // ── Shipping ──────────────────────────────────────────────────────────────
   let shippingTotal = 0;
@@ -263,10 +276,10 @@ export function computeTotals(input: PricingInput): Totals {
   if (input.shipping && lines.length) {
     const s = input.shipping;
     if (couponFreeShipping) shippingFreeReason = "coupon";
-    else if (s.freeAbove != null && afterDiscount >= s.freeAbove) shippingFreeReason = "threshold";
+    else if (s.freeAbove != null && forShipping >= s.freeAbove) shippingFreeReason = "threshold";
     else {
       shippingTotal = round2(s.rate);
-      if (s.freeAbove != null) amountForFreeShipping = round2(s.freeAbove - afterDiscount);
+      if (s.freeAbove != null) amountForFreeShipping = round2(s.freeAbove - forShipping);
     }
   }
   // Charged whenever the courier collects cash, including the balance of a partial-COD order.
@@ -323,5 +336,43 @@ export function computeTotals(input: PricingInput): Totals {
     bundleDiscount: bundle.total,
     bundles: bundle.applied,
     bulkDiscount: bulk.total,
+    prepaidDiscount,
   };
+}
+
+/** Clean prepaid-discount setting: null when switched off or worth nothing. */
+export function normalisePrepaid(p: PrepaidDiscount | null | undefined): PrepaidDiscount | null {
+  if (!p) return null;
+  const value = round2(Number(p.value));
+  if (!Number.isFinite(value) || value <= 0) return null;
+  if (p.type === "percent" && value > 50) return null; // the settings form caps it; never trust a bigger %
+  const cap = p.maxDiscount == null ? null : round2(Number(p.maxDiscount));
+  return { type: p.type, value, maxDiscount: cap != null && Number.isFinite(cap) && cap > 0 ? cap : null };
+}
+
+/** Amount the online-payment discount is worth on a given items value (after other discounts). */
+export function prepaidDiscountFor(itemsValue: number, p: PrepaidDiscount | null | undefined): number {
+  const d = normalisePrepaid(p);
+  if (!d || itemsValue <= 0) return 0;
+  let v = d.type === "percent" ? (itemsValue * d.value) / 100 : d.value;
+  if (d.maxDiscount != null) v = Math.min(v, d.maxDiscount);
+  return round2(Math.max(0, Math.min(v, itemsValue)));
+}
+
+/** Spreads the prepaid discount over lines in proportion to what each still costs (last line takes the rounding). */
+function prepaidAllocation(lines: PricedLine[], p: PrepaidDiscount | null) {
+  const perLine = new Map<string, number>();
+  const net = (l: PricedLine) => round2(l.lineSubtotal - l.discount);
+  const value = round2(lines.reduce((s, l) => s + net(l), 0));
+  const total = prepaidDiscountFor(value, p);
+  if (total <= 0) return perLine;
+  const open = lines.filter((l) => net(l) > 0);
+  let left = total;
+  open.forEach((l, i) => {
+    const share = i === open.length - 1 ? left : round2((total * net(l)) / value);
+    const d = round2(Math.max(0, Math.min(share, net(l), left)));
+    if (d > 0) perLine.set(l.key, d);
+    left = round2(left - d);
+  });
+  return perLine;
 }

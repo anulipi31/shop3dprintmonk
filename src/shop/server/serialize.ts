@@ -39,6 +39,7 @@ export function publicCart(c: CartView) {
       discountTotal: t.discountTotal,
       bundleDiscount: t.bundleDiscount,
       bulkDiscount: t.bulkDiscount,
+      prepaidDiscount: t.prepaidDiscount,
       shippingTotal: t.shippingTotal,
       shippingFreeReason: t.shippingFreeReason,
       amountForFreeShipping: t.amountForFreeShipping,

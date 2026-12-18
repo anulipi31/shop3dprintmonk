@@ -681,7 +681,7 @@ begin
     status, payment_status, payment_method, shipping_address, billing_address, gstin, business_name,
     shipping_method, shipping_method_label, estimated_delivery_from, estimated_delivery_to,
     subtotal, discount_total, shipping_total, cod_fee, tax_total, grand_total, prices_include_tax, tax_breakdown,
-    coupon_id, coupon_code, notes, ip_hash, advance_amount, pay_link_id
+    coupon_id, coupon_code, notes, ip_hash, advance_amount, pay_link_id, prepaid_discount
   ) values (
     p_order->>'order_number', p_order->>'idempotency_key', p_order->>'access_key', p_order->>'owner_key', v_customer,
     p_order->>'email', p_order->>'phone', p_order->>'customer_name',
@@ -693,7 +693,8 @@ begin
     (p_order->>'cod_fee')::numeric, (p_order->>'tax_total')::numeric, (p_order->>'grand_total')::numeric,
     coalesce((p_order->>'prices_include_tax')::boolean, true), coalesce(p_order->'tax_breakdown', '{}'::jsonb),
     nullif(p_order->>'coupon_id', '')::uuid, nullif(p_order->>'coupon_code', ''), nullif(p_order->>'notes', ''), p_order->>'ip_hash',
-    coalesce((p_order->>'advance_amount')::numeric, 0), nullif(p_order->>'pay_link_id', '')::uuid
+    coalesce((p_order->>'advance_amount')::numeric, 0), nullif(p_order->>'pay_link_id', '')::uuid,
+    coalesce((p_order->>'prepaid_discount')::numeric, 0)
   ) returning id into v_order_id;
 
   if v_link_id is not null then
@@ -1343,6 +1344,109 @@ begin
   )
   delete from shop_custom_prints c using gone where c.id = gone.id
   returning c.id, c.storage_path;
+end $$;
+
+-- ── Phase 3: checkout and payment ───────────────────────────────────────────
+-- Discount for paying online: stored per order, only ever on online (Razorpay) orders.
+alter table public.shop_orders add column if not exists prepaid_discount numeric(12, 2) not null default 0;
+do $$ begin
+  alter table public.shop_orders drop constraint if exists shop_orders_prepaid_discount_check;
+  alter table public.shop_orders add constraint shop_orders_prepaid_discount_check
+    check (prepaid_discount >= 0 and (prepaid_discount = 0 or payment_method = 'razorpay'));
+end $$;
+
+-- COD confirmation: the customer confirms by link (token hash only) or by replying YES.
+alter table public.shop_orders add column if not exists cod_confirm_status text;
+alter table public.shop_orders add column if not exists cod_confirm_token_hash text;
+alter table public.shop_orders add column if not exists cod_confirm_channel text;
+alter table public.shop_orders add column if not exists cod_confirm_sent_at timestamptz;
+alter table public.shop_orders add column if not exists cod_confirmed_at timestamptz;
+alter table public.shop_orders add column if not exists cod_confirm_flagged_at timestamptz;
+do $$ begin
+  alter table public.shop_orders drop constraint if exists shop_orders_cod_confirm_status_check;
+  alter table public.shop_orders add constraint shop_orders_cod_confirm_status_check
+    check (cod_confirm_status is null or cod_confirm_status in ('pending', 'confirmed', 'cancelled'));
+end $$;
+create unique index if not exists shop_orders_cod_confirm_token_idx on public.shop_orders (cod_confirm_token_hash) where cod_confirm_token_hash is not null;
+create index if not exists shop_orders_cod_pending_idx on public.shop_orders (cod_confirm_sent_at) where cod_confirm_status = 'pending';
+
+-- One-time sign-in codes. Only salted hashes of the identifier's code are stored.
+create table if not exists public.shop_login_codes (
+  id               uuid primary key default gen_random_uuid(),
+  identifier_hash  text not null,
+  channel          text not null check (channel in ('email', 'phone')),
+  salt             text not null,
+  code_hash        text not null,
+  attempts         integer not null default 0,
+  expires_at       timestamptz not null,
+  consumed_at      timestamptz,
+  ip_hash          text,
+  created_at       timestamptz not null default now()
+);
+create index if not exists shop_login_codes_identifier_idx on public.shop_login_codes (identifier_hash, created_at desc);
+create index if not exists shop_login_codes_expires_idx on public.shop_login_codes (expires_at);
+
+-- PIN code → city/state answers from the lookup API, cached for 30 days.
+create table if not exists public.shop_pincode_cache (
+  pincode     text primary key check (pincode ~ '^[1-9][0-9]{5}$'),
+  city        text,
+  state       text,
+  fetched_at  timestamptz not null default now()
+);
+
+-- Abandoned cart recovery: how to reach the shopper (only with consent), and the one reminder.
+alter table public.shop_carts add column if not exists contact_email text;
+alter table public.shop_carts add column if not exists contact_phone text;
+alter table public.shop_carts add column if not exists contact_name text;
+alter table public.shop_carts add column if not exists marketing_consent boolean not null default false;
+alter table public.shop_carts add column if not exists whatsapp_consent boolean not null default false;
+alter table public.shop_carts add column if not exists contact_at timestamptz;
+alter table public.shop_carts add column if not exists reminder_sent_at timestamptz;
+alter table public.shop_carts add column if not exists reminder_token_hash text;
+alter table public.shop_carts add column if not exists reminder_coupon text;
+alter table public.shop_carts add column if not exists recovered_at timestamptz;
+create unique index if not exists shop_carts_reminder_token_idx on public.shop_carts (reminder_token_hash) where reminder_token_hash is not null;
+create index if not exists shop_carts_reminder_due_idx on public.shop_carts (updated_at) where reminder_sent_at is null;
+
+-- "Don't send me cart reminders": hashes of the email / 10-digit mobile.
+create table if not exists public.shop_cart_reminder_optouts (
+  contact_hash  text primary key,
+  created_at    timestamptz not null default now()
+);
+
+do $$
+declare t text;
+begin
+  foreach t in array array['shop_login_codes', 'shop_pincode_cache', 'shop_cart_reminder_optouts'] loop
+    execute format('alter table public.%I enable row level security', t);
+  end loop;
+end $$;
+
+-- Check a one-time code atomically: locks the row, counts the attempt, and
+-- consumes the code on success or on the last allowed wrong guess.
+-- Returns 'ok' | 'wrong' | 'locked' | 'expired'.
+create or replace function public.shop_login_code_check(p_id uuid, p_code_hash text, p_max_attempts integer default 5)
+returns text
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare r shop_login_codes%rowtype;
+begin
+  select * into r from shop_login_codes where id = p_id for update;
+  if not found or r.consumed_at is not null or r.expires_at <= now() then
+    return 'expired';
+  end if;
+  if r.code_hash = p_code_hash then
+    update shop_login_codes set attempts = attempts + 1, consumed_at = now() where id = p_id;
+    return 'ok';
+  end if;
+  update shop_login_codes set attempts = attempts + 1 where id = p_id returning * into r;
+  if r.attempts >= greatest(coalesce(p_max_attempts, 5), 1) then
+    update shop_login_codes set consumed_at = now() where id = p_id; -- last wrong guess burns the code
+    return 'locked';
+  end if;
+  return 'wrong';
 end $$;
 
 -- ── Lock down shop functions (keep this block LAST) ─────────────────────────

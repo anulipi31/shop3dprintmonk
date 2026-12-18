@@ -8,6 +8,7 @@ import { customerCanCancel, ORDER_STATUS_LABEL, PAYMENT_STATUS_LABEL, paymentSta
 import type { OrderRow } from "@/shop/server/orders";
 import { publicShipments } from "@/shop/server/shipping/public";
 import { Badge, Notice, ProductPlaceholder, type Tone } from "../ui";
+import { CodConfirmButton } from "../checkout/CodConfirmButton";
 import { OrderActions } from "./OrderActions";
 import { TrackingPanel } from "./TrackingPanel";
 
@@ -39,6 +40,12 @@ export function OrderDetail({ order: o, accessKey, justPlaced }: { order: OrderR
         </Notice>
       )}
       {o.status === "cancelled" && <Notice tone="danger"><strong>This order was cancelled.</strong> {o.cancel_reason}</Notice>}
+      {o.cod_confirm_status === "pending" && !["cancelled", "refunded"].includes(o.status) && (
+        <div className="card flex flex-col gap-3 border-accent/40 p-5 sm:flex-row sm:items-center sm:justify-between">
+          <p className="text-sm"><strong>Please confirm your cash-on-delivery order.</strong> We start printing once you confirm.</p>
+          <CodConfirmButton orderNumber={o.order_number} accessKey={accessKey} compact />
+        </div>
+      )}
 
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
@@ -93,7 +100,8 @@ export function OrderDetail({ order: o, accessKey, justPlaced }: { order: OrderR
           <div className="card p-5 text-sm">
             <dl className="space-y-2">
               <Row k="Subtotal" v={formatINR(o.subtotal)} />
-              {o.discount_total > 0 && <Row k={`Discount${o.coupon_code ? ` (${o.coupon_code})` : ""}`} v={`−${formatINR(o.discount_total)}`} />}
+              {o.discount_total - (o.prepaid_discount ?? 0) > 0.004 && <Row k={`Discount${o.coupon_code ? ` (${o.coupon_code})` : ""}`} v={`−${formatINR(Math.round((o.discount_total - (o.prepaid_discount ?? 0)) * 100) / 100)}`} />}
+              {(o.prepaid_discount ?? 0) > 0.004 && <Row k="Online payment discount" v={`−${formatINR(o.prepaid_discount ?? 0)}`} />}
               <Row k={`Shipping${o.shipping_method_label ? ` · ${o.shipping_method_label}` : ""}`} v={o.shipping_total ? formatINR(o.shipping_total) : "Free"} />
               {o.cod_fee > 0 && <Row k="COD fee" v={formatINR(o.cod_fee)} />}
               <div className="flex justify-between border-t border-line pt-2 text-base font-extrabold"><dt>Total</dt><dd>{formatINR(o.grand_total)}</dd></div>
