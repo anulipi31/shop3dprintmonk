@@ -94,7 +94,7 @@ export default async function ProductPage({ params }: Props) {
       </nav>
 
       <div className="mt-6 grid gap-10 lg:grid-cols-2 lg:gap-14">
-        <ProductGallery images={p.images} media={p.media} name={p.name} modelUrl={p.modelUrl} />
+        <ProductGallery images={p.images} media={p.media} name={p.name} modelUrl={p.modelUrl} productId={p.id} />
         <div>
           <div className="flex flex-wrap gap-2">
             {p.isNew && <Badge tone="info">New</Badge>}
