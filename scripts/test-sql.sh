@@ -48,6 +48,7 @@ psql_q "$(dburl grants_fresh)" -f "$SQL/tests/phase5.test.sql" 2>&1 | sed -n 's/
 psql_q "$(dburl grants_fresh)" -f "$SQL/tests/phase6.test.sql" 2>&1 | sed -n 's/.*NOTICE:  /  ✓ /p'
 psql_q "$(dburl grants_fresh)" -f "$SQL/tests/phase7.test.sql" 2>&1 | sed -n 's/.*NOTICE:  /  ✓ /p'
 psql_q "$(dburl grants_fresh)" -f "$SQL/tests/phase8.test.sql" 2>&1 | sed -n 's/.*NOTICE:  /  ✓ /p'
+psql_q "$(dburl grants_fresh)" -f "$SQL/tests/social.test.sql" 2>&1 | sed -n 's/.*NOTICE:  /  ✓ /p'
 psql_q "$(dburl grants_fresh)" -f "$SQL/tests/guest-orders.test.sql" 2>&1 | sed -n 's/.*NOTICE:  /  ✓ /p'
 psql_q "$(dburl grants_fresh)" -f "$SQL/tests/remember-address.test.sql" 2>&1 | sed -n 's/.*NOTICE:  /  ✓ /p'
 
@@ -68,6 +69,7 @@ psql_q "$(dburl grants_repair)" -f "$SQL/tests/phase5.test.sql" 2>&1 | sed -n 's
 psql_q "$(dburl grants_repair)" -f "$SQL/tests/phase6.test.sql" 2>&1 | sed -n 's/.*NOTICE:  /  ✓ /p'
 psql_q "$(dburl grants_repair)" -f "$SQL/tests/phase7.test.sql" 2>&1 | sed -n 's/.*NOTICE:  /  ✓ /p'
 psql_q "$(dburl grants_repair)" -f "$SQL/tests/phase8.test.sql" 2>&1 | sed -n 's/.*NOTICE:  /  ✓ /p'
+psql_q "$(dburl grants_repair)" -f "$SQL/tests/social.test.sql" 2>&1 | sed -n 's/.*NOTICE:  /  ✓ /p'
 psql_q "$(dburl grants_repair)" -f "$SQL/tests/guest-orders.test.sql" 2>&1 | sed -n 's/.*NOTICE:  /  ✓ /p'
 psql_q "$(dburl grants_repair)" -f "$SQL/tests/remember-address.test.sql" 2>&1 | sed -n 's/.*NOTICE:  /  ✓ /p'
 

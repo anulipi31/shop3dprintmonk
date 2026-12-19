@@ -210,3 +210,26 @@ export function DeleteAccount({ requestedAt }: { requestedAt: string | null }) {
     </div>
   );
 }
+
+/**
+ * Every account needs a mobile number (delivery updates, COD confirmation). Accounts made with
+ * Google/Facebook/Microsoft or a one-time email code don't have one yet: this asks for it first.
+ */
+export function MobileRequired({ fullName, marketingOptIn }: { fullName: string; marketingOptIn: boolean }) {
+  const router = useRouter();
+  const [phone, setPhone] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  return (
+    <form className="card mx-auto max-w-md space-y-4 p-6" onSubmit={async (e) => { e.preventDefault(); setBusy(true); setErr(null); try { await api("/account/profile", { method: "PATCH", body: { fullName, phone, marketingOptIn } }); router.refresh(); } catch (x) { setErr(x instanceof ApiError ? Object.values(x.fields ?? {})[0] ?? x.message : "Couldn't save."); } finally { setBusy(false); } }}>
+      <h1 className="text-xl font-bold">Add your mobile number</h1>
+      <p className="text-sm text-muted">We need it for delivery updates and to confirm cash-on-delivery orders. You only have to add it once.</p>
+      <div>
+        <label htmlFor="mr-phone" className="field-label">Mobile number</label>
+        <input id="mr-phone" className="input" type="tel" inputMode="tel" autoComplete="tel" required placeholder="10-digit mobile" value={phone} onChange={(e) => setPhone(e.target.value)} aria-invalid={!!err} />
+        {err && <p className="field-error">{err}</p>}
+      </div>
+      <button type="submit" disabled={busy} className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-full bg-ink-900 px-6 font-semibold text-white disabled:opacity-60">{busy && <LoaderCircle className="h-4 w-4 animate-spin" />} Save and continue</button>
+    </form>
+  );
+}

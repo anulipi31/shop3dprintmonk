@@ -327,6 +327,7 @@ export async function processDeletionAction(customerId: string) {
     await Promise.all([
       db().from("shop_customer_sessions").delete().eq("customer_id", id),
       db().from("shop_addresses").delete().eq("customer_id", id),
+      db().from("shop_customer_identities").delete().eq("customer_id", id),
       db().from("shop_wishlist_items").delete().eq("owner_key", `c:${id}`),
       db().from("shop_carts").delete().eq("owner_key", `c:${id}`),
       db().from("shop_reviews").update({ author_name: "Former customer", customer_id: null }).eq("customer_id", id),

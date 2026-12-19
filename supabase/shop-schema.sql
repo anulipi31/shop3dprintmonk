@@ -2406,6 +2406,22 @@ as $$
   offset greatest(coalesce(p_offset, 0), 0);
 $$;
 
+-- ── Social sign-in (Google, Facebook, Microsoft) — safe to re-run ─────────
+-- One row per provider account linked to a customer. `subject` is the provider's stable user id.
+-- Written only by the server (service role); no personal data beyond the email the provider gave.
+create table if not exists public.shop_customer_identities (
+  id             uuid primary key default gen_random_uuid(),
+  customer_id    uuid not null references public.shop_customers (id) on delete cascade,
+  provider       text not null check (provider in ('google', 'facebook', 'microsoft')),
+  subject        text not null check (char_length(subject) between 1 and 255),
+  email          text,
+  created_at     timestamptz not null default now(),
+  last_login_at  timestamptz,
+  unique (provider, subject)
+);
+create index if not exists shop_customer_identities_customer_idx on public.shop_customer_identities (customer_id);
+alter table public.shop_customer_identities enable row level security;
+
 -- ── Lock down shop functions (keep this block LAST) ─────────────────────────
 -- Every shop_* function is server-only: the Next.js server calls them with the
 -- service-role key. Revoke EXECUTE from PUBLIC, anon and authenticated for every
