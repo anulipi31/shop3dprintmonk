@@ -2276,6 +2276,69 @@ do $$ begin
   alter table public.shop_variants add constraint shop_variants_gtin_chk check (gtin is null or gtin ~ '^(\d{8}|\d{12,14})$');
 exception when duplicate_object then null; end $$;
 
+-- ── Guest orders — safe to re-run ───────────────────────────────────────────
+-- Orders placed without an account keep customer_id null. When a customer has a VERIFIED email,
+-- their earlier guest orders with that email are added to the account (on sign-in and on email
+-- verification). Admin → Customers → Guest buyers lists buyers who still have no linked account.
+create index if not exists shop_orders_guest_email_idx on public.shop_orders (lower(email)) where customer_id is null;
+
+create or replace function public.shop_link_guest_orders(p_customer_id uuid)
+returns integer
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_email text;
+  v_count integer;
+begin
+  select lower(email) into v_email
+    from shop_customers
+   where id = p_customer_id and status = 'active' and email_verified_at is not null;
+  if v_email is null then return 0; end if;
+  update shop_orders set customer_id = p_customer_id
+   where customer_id is null and lower(email) = v_email;
+  get diagnostics v_count = row_count;
+  return v_count;
+end;
+$$;
+
+-- One row per guest email: latest name/phone, order count, value of orders not cancelled,
+-- refunded or awaiting payment, last order date, whether an account with that email exists,
+-- and total_count (rows matching the search, for paging).
+create or replace function public.shop_guest_buyers(p_search text, p_limit integer, p_offset integer)
+returns table (email text, full_name text, phone text, orders bigint, spent numeric, last_order_at timestamptz, has_account boolean, total_count bigint)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  with g as (
+    select lower(o.email) as email,
+           (array_agg(o.customer_name order by o.created_at desc))[1] as full_name,
+           (array_agg(o.phone order by o.created_at desc))[1] as phone,
+           count(*) as orders,
+           coalesce(sum(o.grand_total) filter (where o.status not in ('cancelled', 'refunded', 'pending_payment')), 0) as spent,
+           max(o.created_at) as last_order_at
+      from shop_orders o
+     where o.customer_id is null
+     group by lower(o.email)
+  ), f as (
+    select g.* from g
+     where coalesce(btrim(p_search), '') = ''
+        or strpos(g.email, lower(btrim(p_search))) > 0
+        or strpos(lower(g.full_name), lower(btrim(p_search))) > 0
+        or strpos(g.phone, btrim(p_search)) > 0
+  )
+  select f.email, f.full_name, f.phone, f.orders, f.spent, f.last_order_at,
+         exists (select 1 from shop_customers c where lower(c.email) = f.email and c.status <> 'deleted') as has_account,
+         count(*) over () as total_count
+    from f
+   order by f.last_order_at desc
+   limit least(greatest(coalesce(p_limit, 50), 1), 200)
+  offset greatest(coalesce(p_offset, 0), 0);
+$$;
+
 -- ── Lock down shop functions (keep this block LAST) ─────────────────────────
 -- Every shop_* function is server-only: the Next.js server calls them with the
 -- service-role key. Revoke EXECUTE from PUBLIC, anon and authenticated for every

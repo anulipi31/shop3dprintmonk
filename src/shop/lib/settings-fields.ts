@@ -50,6 +50,7 @@ export const SETTINGS_SECTIONS: { section: SettingsSection; title: string; field
       { key: "customPrintColours", label: "Custom print: colours offered", type: "list", hint: "Comma separated" },
       { key: "payLinksEnabled", label: "Pay links for approved quotes (/pay/…, create them in Admin → Pay links)", type: "bool" },
       { key: "pinAutofill", label: "Fill city and state from the PIN code at checkout", type: "bool" },
+      { key: "requireAccount", label: "Require an account to check out (no guest checkout)", type: "bool", hint: "Shoppers sign in, get a one-time code, or create an account with a password on the checkout page. Their orders then appear under My orders." },
       { key: "otpLoginEnabled", label: "Sign in with a one-time code (email; SMS/WhatsApp when set up)", type: "bool" },
       { key: "abandonedCartEnabled", label: "Abandoned cart reminder (one email; WhatsApp too when set up and the customer agreed)", type: "bool", hint: "Only for signed-in customers or guests who ticked “Email me about offers” at checkout." },
       { key: "abandonedCartHours", label: "Send the cart reminder after (hours)", type: "number" },

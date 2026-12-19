@@ -88,6 +88,23 @@ export async function startCustomerSession(customerId: string) {
     domain: shopEnv.cookieDomain,
   });
   await db().from("shop_customers").update({ last_login_at: new Date().toISOString() }).eq("id", customerId);
+  await linkGuestOrders(customerId);
+}
+
+/**
+ * Adds earlier guest orders placed with this customer's email to their account. The database
+ * only does it once the email is verified (and never for suspended accounts), so typing someone
+ * else's email at sign-up can't reveal their orders. Never blocks sign-in.
+ */
+export async function linkGuestOrders(customerId: string): Promise<number> {
+  try {
+    const { data, error } = await db().rpc("shop_link_guest_orders", { p_customer_id: customerId });
+    if (error) throw new Error(error.message);
+    return Number(data) || 0;
+  } catch (e) {
+    console.error("[shop] link guest orders failed:", e instanceof Error ? e.message : e);
+    return 0;
+  }
 }
 
 export async function endCustomerSession() {
@@ -153,6 +170,7 @@ export async function verifyCustomerEmail(token: string): Promise<boolean> {
   const id = await consumeToken("customer", "verify_email", token);
   if (!id) return false;
   await db().from("shop_customers").update({ email_verified_at: new Date().toISOString() }).eq("id", id).is("email_verified_at", null);
+  await linkGuestOrders(id);
   return true;
 }
 
@@ -171,6 +189,7 @@ export async function resetCustomerPassword(token: string, password: string): Pr
     .update({ password_hash: await hashPassword(password), failed_logins: 0, locked_until: null, email_verified_at: new Date().toISOString() })
     .eq("id", id);
   await db().from("shop_customer_sessions").delete().eq("customer_id", id);
+  await linkGuestOrders(id);
   return id;
 }
 
