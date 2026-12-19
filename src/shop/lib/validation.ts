@@ -8,7 +8,7 @@ const optional = (max: number) =>
   z.string().trim().max(max).optional().nullable().transform((v) => (v ? v : null));
 
 export const mobileSchema = z
-  .string()
+  .string({ error: "Enter your 10-digit mobile number" })
   .trim()
   .transform((v, ctx) => {
     const n = normalizeIndianMobile(v);
@@ -87,10 +87,12 @@ export const passwordSchema = z
 export const registerSchema = z.object({
   fullName: text(2, 120, "Enter your name"),
   email: emailSchema,
-  phone: z.string().trim().optional().transform((v) => (v ? v : undefined)).refine((v) => !v || !!normalizeIndianMobile(v), "Enter a valid 10-digit Indian mobile number"),
+  phone: mobileSchema,
   password: passwordSchema,
   marketingOptIn: z.boolean().default(false),
   website: z.string().max(200).optional(), // honeypot
+  /** Empty: email a 6-digit code to the address. With the code: create the (verified) account. */
+  code: z.string().trim().max(12).optional(),
 });
 
 export const loginSchema = z.object({ email: emailSchema, password: z.string().min(1, "Enter your password").max(200) });
@@ -99,7 +101,7 @@ export const resetSchema = z.object({ token: z.string().min(20).max(200), passwo
 
 export const profileSchema = z.object({
   fullName: text(2, 120, "Enter your name"),
-  phone: z.string().trim().optional().transform((v) => (v ? v : undefined)).refine((v) => !v || !!normalizeIndianMobile(v), "Enter a valid 10-digit Indian mobile number"),
+  phone: mobileSchema,
   marketingOptIn: z.boolean().default(false),
 });
 

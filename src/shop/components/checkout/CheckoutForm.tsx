@@ -29,6 +29,8 @@ type Quote = {
   cart: PublicCart;
   service: { serviceable: boolean; message: string; cod: boolean; local: boolean } | null;
   methods: { id: string; label: string; rate: number; free: boolean; etaFrom: string; etaTo: string }[];
+  /** Working days to make the slowest item in the cart (already included in the dates). */
+  makingDays?: number;
   cod: { available: boolean; reason: string | null };
   razorpayAvailable: boolean;
   partialCod: { available: boolean; enabled: boolean; reason: string | null; percent: number; total: number; advance: number; balance: number };
@@ -39,7 +41,9 @@ type Quote = {
 export type CheckoutFeatures = {
   pinAutofill: boolean; otp: { enabled: boolean; phone: boolean };
   /** Guest checkout off: the shopper signs in or creates an account here. */
-  requireAccount?: boolean; cartReminders: boolean; whatsappReminder: boolean; whatsappUpdates?: boolean;
+  requireAccount?: boolean;
+  /** Online payment (Razorpay) switched on and set up. False: cash on delivery is the default and nothing mentions cards or Razorpay. */
+  onlinePay?: boolean; cartReminders: boolean; whatsappReminder: boolean; whatsappUpdates?: boolean;
   /** Phase 5 gift options (null = off). */
   gift?: { message: boolean; maxMessage: number; wrap: boolean; wrapPrice: number } | null;
   /** Phase 7 trust badges (empty = off). */
@@ -65,7 +69,7 @@ export function CheckoutForm({ customer, addresses, gstEnabled, codFee, features
   const [gstin, setGstin] = useState("");
   const [businessName, setBusinessName] = useState("");
   const [method, setMethod] = useState<string>("");
-  const [payment, setPayment] = useState<"razorpay" | "cod" | "cod_advance">("razorpay");
+  const [payment, setPayment] = useState<"razorpay" | "cod" | "cod_advance">(features.onlinePay === false ? "cod" : "razorpay");
   const [notes, setNotes] = useState("");
   const [createAccountTicked, setCreateAccount] = useState(false);
   const createAccount = createAccountTicked || !!features.requireAccount;
@@ -336,6 +340,11 @@ export function CheckoutForm({ customer, addresses, gstEnabled, codFee, features
                   <span className="font-semibold">{m.free ? <span className="text-success">Free</span> : formatINR(m.rate)}</span>
                 </label>
               ))}
+              {/* Why these dates can differ from a product page: no PIN yet, or a slower item in the cart. */}
+              {!pin && <p className="text-sm text-muted">Enter your PIN code above for exact delivery dates. Until then this is the all-India estimate.</p>}
+              {(quote.makingDays ?? 0) > 0 && (
+                <p className="text-sm text-muted">Dates for the whole order, including {quote.makingDays} working {quote.makingDays === 1 ? "day" : "days"} to make your {quote.cart.lines.length > 1 ? "items" : "item"}.</p>
+              )}
             </div>
           )}
           {gift && (gift.message || gift.wrap) && (
@@ -387,6 +396,7 @@ export function CheckoutForm({ customer, addresses, gstEnabled, codFee, features
             </Notice>
           ) : (
             <div className="grid gap-2">
+              {quote.razorpayAvailable && (
               <label className={`flex items-center gap-4 rounded-xl border p-4 ${!quote.razorpayAvailable ? "cursor-not-allowed opacity-50" : "cursor-pointer"} ${payment === "razorpay" ? "border-accent ring-2 ring-accent/20" : "border-line"}`}>
                 <input type="radio" name="pay" className="h-4 w-4 accent-[var(--color-accent-ink)]" disabled={!quote.razorpayAvailable} checked={payment === "razorpay"} onChange={() => setPayment("razorpay")} />
                 <CreditCard className="h-5 w-5 text-accent-ink" />
@@ -407,6 +417,7 @@ export function CheckoutForm({ customer, addresses, gstEnabled, codFee, features
                   {quote.prepaid && quote.razorpayAvailable && <span className="block text-xs text-success">{quote.prepaid.label} when you pay online</span>}
                 </span>
               </label>
+              )}
               <label className={`flex items-center gap-4 rounded-xl border p-4 ${!quote.cod.available ? "cursor-not-allowed opacity-50" : "cursor-pointer"} ${payment === "cod" ? "border-accent ring-2 ring-accent/20" : "border-line"}`}>
                 <input type="radio" name="pay" className="h-4 w-4 accent-[var(--color-accent-ink)]" disabled={!quote.cod.available} checked={payment === "cod"} onChange={() => setPayment("cod")} />
                 <Banknote className="h-5 w-5 text-accent-ink" />
@@ -522,7 +533,7 @@ export function CheckoutForm({ customer, addresses, gstEnabled, codFee, features
             {payment === "cod" ? "Place order" : "Pay"} {advanceNow !== null ? `${formatINR(advanceNow)} now` : cart ? formatINR(cart.totals.grandTotal) : ""}
           </button>
         )}
-        <p className="flex items-center justify-center gap-2 text-xs text-muted"><ShieldCheck className="h-4 w-4" /> Payments are processed by Razorpay. We never see or store card details.</p>
+        {(quote?.razorpayAvailable ?? features.onlinePay !== false) && <p className="flex items-center justify-center gap-2 text-xs text-muted"><ShieldCheck className="h-4 w-4" /> Payments are processed by Razorpay. We never see or store card details.</p>}
         {features.badges && features.badges.length > 0 && <TrustBadges badges={features.badges} compact />}
       </aside>
     </form>

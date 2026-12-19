@@ -119,7 +119,8 @@ export async function findCustomerByEmail(email: string) {
   return data as (CustomerRow & { password_hash: string; failed_logins: number; locked_until: string | null }) | null;
 }
 
-export async function registerCustomer(input: { fullName: string; email: string; phone?: string; password: string; marketingOptIn: boolean }) {
+/** `emailVerified`: the email was already proven with a code, so no verification link is needed. */
+export async function registerCustomer(input: { fullName: string; email: string; phone?: string; password: string; marketingOptIn: boolean }, opts: { emailVerified?: boolean } = {}) {
   const existing = await findCustomerByEmail(input.email);
   if (existing) throw new ShopError("An account with this email already exists. Sign in or reset your password.", 409, "exists", { email: "Already registered" });
   const { data, error } = await db()
@@ -130,12 +131,13 @@ export async function registerCustomer(input: { fullName: string; email: string;
       phone: input.phone ? normalizeIndianMobile(input.phone) : null,
       password_hash: await hashPassword(input.password),
       marketing_opt_in: input.marketingOptIn,
+      email_verified_at: opts.emailVerified ? new Date().toISOString() : null,
     })
     .select(CUSTOMER_COLS)
     .single();
   if (error?.code === "23505") throw new ShopError("An account with this email already exists.", 409, "exists");
   const customer = toCustomer(must({ data, error }, "register") as CustomerRow);
-  const token = await issueToken("customer", customer.id, "verify_email");
+  const token = opts.emailVerified ? null : await issueToken("customer", customer.id, "verify_email");
   return { customer, verifyToken: token };
 }
 

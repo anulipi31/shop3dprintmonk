@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState } from "react";
 import { LoaderCircle, Search } from "lucide-react";
 import { shopHref } from "@/shop/config";
@@ -20,6 +20,18 @@ export function SearchBar({ initial = "", className = "", autoFocus = false }: {
   const [active, setActive] = useState(-1);
   const listId = useId();
   const wrap = useRef<HTMLFormElement>(null);
+  // The header keeps this box mounted across pages: empty it when the shopper leaves the search
+  // results (e.g. opens a product), so the old word doesn't linger. Adjusted during render, not in an effect.
+  const pathname = usePathname();
+  const [lastPath, setLastPath] = useState(pathname);
+  if (pathname !== lastPath) {
+    setLastPath(pathname);
+    if (!pathname.endsWith("/products")) {
+      setQ("");
+      setData(null);
+      setOpen(false);
+    }
+  }
 
   useEffect(() => {
     const term = q.trim();

@@ -364,6 +364,19 @@ export function sendLoginCode(to: string, code: string, minutes: number) {
   );
 }
 
+export function sendSignupCode(to: string, code: string, minutes: number) {
+  return toCustomer(
+    to,
+    `${code} is your 3D PRINTMONK verification code`,
+    "Confirm your email",
+    p("Enter this code to confirm your email and create your 3D PRINTMONK Shop account:") +
+      `<p style="font-size:32px;font-weight:700;letter-spacing:8px;margin:16px 0;font-family:monospace">${esc(code)}</p>` +
+      small(`It expires in ${minutes} minutes and works once. If you didn't try to create an account, you can ignore this email — no account is made without the code.`),
+    `Your verification code is ${code}. It expires in ${minutes} minutes.`,
+    { always: true },
+  );
+}
+
 export function sendCartReminder(r: { email: string; name: string | null; items: { name: string; quantity: number }[]; link: string; unsubscribe: string; coupon: { code: string; percent: number; until: string } | null }) {
   const list = r.items.slice(0, 6).map((i) => `<li>${esc(i.name)}${i.quantity > 1 ? ` × ${esc(i.quantity)}` : ""}</li>`).join("");
   const more = r.items.length > 6 ? `<li>and ${r.items.length - 6} more</li>` : "";

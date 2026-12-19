@@ -54,7 +54,8 @@ export default async function ProductPage({ params }: Props) {
     sf.bundlesEnabled ? bundlesForProduct(p.id).catch((e) => (console.error("[shop] bundles:", e), [])) : Promise.resolve([]),
     settings.support.faqEnabled ? getProductFaqs(p.id, p.category?.id ?? null).catch((e) => (console.error("[shop] faqs:", e), [])) : Promise.resolve([]),
   ]);
-  const badges = trustBadges(settings.support);
+  const onlinePay = onlinePaymentsAvailable(settings);
+  const badges = trustBadges(settings.support, { onlinePay });
   const d = p.dimensionsMm;
   const dims = d.length || d.width || d.height ? [d.length, d.width, d.height].map((n) => (n ? `${n}` : "–")).join(" × ") + " mm" : null;
   const crumbs = [
@@ -108,7 +109,7 @@ export default async function ProductPage({ params }: Props) {
           {p.customization.length > 0 && !onlinePaymentsAvailable(settings) && (
             <div className="mt-6"><Notice tone="warning">{PERSONALISED_NEEDS_ONLINE_PAYMENT} You can add it to your cart now, but you won&apos;t be able to check out until online payment is back.</Notice></div>
           )}
-          <div className="mt-8"><ProductPurchase product={p} livePreview={sf.personalisationPreview} bulk={{ tiers: sf.bulkTiersEnabled, quoteMin: bulkQuoteThreshold(p.bulkQuoteMinQty, sf.bulkQuoteMinQty) }} hideSecure={badges.some((b) => b.key === "secure")} /></div>
+          <div className="mt-8"><ProductPurchase product={p} livePreview={sf.personalisationPreview} bulk={{ tiers: sf.bulkTiersEnabled, quoteMin: bulkQuoteThreshold(p.bulkQuoteMinQty, sf.bulkQuoteMinQty) }} hideSecure={!onlinePay || badges.some((b) => b.key === "secure")} /></div>
           {badges.length > 0 && <div className="mt-5"><TrustBadges badges={badges} /></div>}
           {dims && <p className="mt-6 flex items-center gap-2 text-sm text-muted"><Ruler className="h-4 w-4" /> {dims}{p.weightG ? ` · ${p.weightG} g` : ""}{p.material ? ` · ${p.material}` : ""}</p>}
         </div>

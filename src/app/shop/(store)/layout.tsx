@@ -10,6 +10,7 @@ import { JsonLd } from "@/components/ui/JsonLd";
 import { SHOP_URL, shopHref, shopUrl } from "@/shop/config";
 import { getBanners, getCategories } from "@/shop/server/catalog";
 import { getSettings } from "@/shop/server/settings";
+import { onlinePaymentsAvailable } from "@/shop/server/env";
 import { Notice } from "@/shop/components/ui";
 import { shopConfigured } from "@/shop/server/db";
 
@@ -41,7 +42,7 @@ export default async function StoreLayout({ children }: { children: React.ReactN
         </div>
       )}
       <main id="main" className="min-h-[60vh]">{children}</main>
-      <ShopFooter settings={settings} categories={categories} />
+      <ShopFooter settings={settings} categories={categories} onlinePay={onlinePaymentsAvailable(settings)} />
       <PwaRegister />
       <ErrorReporter />
       {settings.support.chatEnabled && settings.store.whatsapp && (
