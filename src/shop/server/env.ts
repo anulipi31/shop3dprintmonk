@@ -31,6 +31,19 @@ export const shopEnv = {
     shippingMode: process.env.DELHIVERY_SHIPPING_MODE === "Express" ? "Express" : "Surface",
   },
   cronSecret: process.env.CRON_SECRET ?? "",
+  /** Sign in with Google / Facebook / Microsoft. Each provider is off until both of its keys are set. */
+  social: {
+    google: { clientId: (process.env.GOOGLE_CLIENT_ID ?? "").trim(), clientSecret: (process.env.GOOGLE_CLIENT_SECRET ?? "").trim() },
+    facebook: { clientId: (process.env.FACEBOOK_APP_ID ?? "").trim(), clientSecret: (process.env.FACEBOOK_APP_SECRET ?? "").trim() },
+    microsoft: {
+      clientId: (process.env.MICROSOFT_CLIENT_ID ?? "").trim(),
+      clientSecret: (process.env.MICROSOFT_CLIENT_SECRET ?? "").trim(),
+      /** "consumers" (personal Microsoft accounts, default), "common" or a tenant id. */
+      tenant: (process.env.MICROSOFT_TENANT ?? "").trim() || "consumers",
+    },
+    /** Testing only: point every provider at a mock server. Leave empty in production. */
+    testBase: (process.env.SOCIAL_AUTH_TEST_BASE ?? "").trim(),
+  },
   /** Phase 8: Web Push (generate with `npx web-push generate-vapid-keys`). */
   vapid: {
     publicKey: (process.env.VAPID_PUBLIC_KEY ?? "").trim(),

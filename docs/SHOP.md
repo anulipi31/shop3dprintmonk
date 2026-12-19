@@ -1008,6 +1008,55 @@ Personalisation. Items already in carts keep the price they were added with unti
 
 **Tests:** `src/shop/lib/storefront-review.test.ts`.
 
+### 3.19 Sign in with Google, Facebook or Microsoft
+
+"Continue with Google / Facebook / Microsoft" appears on the sign-in and sign-up pages for each
+provider whose keys are set (Store settings → Storefront features → *Sign in with Google, Facebook
+or Microsoft*, on by default; Integrations shows each one as configured or not configured).
+
+**How it works.** A standard OAuth 2.0 authorization-code sign-in, done on the server: a random
+`state` (and, for Google and Microsoft, a PKCE verifier and a nonce) is kept in a 10-minute
+httpOnly cookie and checked when the provider sends the shopper back to
+`/api/auth/<provider>/callback`. The shop then reads the person's id, name and email from the
+provider. Then:
+1. A provider account already linked to a customer signs into that customer.
+2. Otherwise, if the email is **confirmed by the provider** (Google: `email_verified`; Facebook only
+   returns confirmed emails; Microsoft: personal accounts, or work accounts whose domain Microsoft
+   marks as verified) and a customer has that email, the provider account is linked to it. If that
+   customer's email had never been verified, its password is replaced and its sessions ended, so
+   nobody who created the account with someone else's email can keep using it.
+3. Otherwise a new account is created with the email already verified. It has no password; the
+   customer can set one with *Forgot password*.
+
+No email from the provider → the shopper is asked to sign in with their email instead. Earlier guest
+orders with the same email join the account (§3.17). Linked accounts are stored in
+`shop_customer_identities` (RLS on, no public policies) and removed when the customer is deleted.
+
+**Mobile number.** Accounts made this way (or with a one-time email code) have no mobile number yet, so
+*My account* first asks for one ("Add your mobile number") before showing anything else.
+
+**Set-up** (use your live shop URL; for the test site, `https://shop3dprintmonk.netlify.app` plus the
+base path, e.g. `/shop` when `NEXT_PUBLIC_SHOP_BASE_PATH=/shop`):
+- **Google:** Google Cloud Console → APIs & Services → *OAuth consent screen* (External; app name, support
+  email, the shop domain) → *Credentials* → *Create credentials* → *OAuth client ID* → Web application.
+  Authorised redirect URI: `<shop URL>/api/auth/google/callback`. Set `GOOGLE_CLIENT_ID` and
+  `GOOGLE_CLIENT_SECRET` ★. Publish the consent screen (out of "Testing") for everyone to use it.
+- **Facebook:** developers.facebook.com → *Create app* (Consumer / "Authenticate and request data from
+  users") → add *Facebook Login* → Settings → *Valid OAuth Redirect URIs*:
+  `<shop URL>/api/auth/facebook/callback`. Make sure the *email* permission is enabled. App settings →
+  Basic: `FACEBOOK_APP_ID`, `FACEBOOK_APP_SECRET` ★; add a privacy policy URL and switch the app to *Live*.
+- **Microsoft:** entra.microsoft.com → *App registrations* → *New registration*. Supported account types:
+  "Personal Microsoft accounts only" (matches the default `MICROSOFT_TENANT=consumers`) or "any
+  organisational directory and personal accounts" (set `MICROSOFT_TENANT=common`). Redirect URI (Web):
+  `<shop URL>/api/auth/microsoft/callback`. *Certificates & secrets* → new client secret. Set
+  `MICROSOFT_CLIENT_ID` and `MICROSOFT_CLIENT_SECRET` ★ (secrets expire: renew before the date shown).
+  With `common`, work accounts sign in only if Microsoft marks their email domain as verified
+  (optional claim `xms_edov` under *Token configuration*); others are asked to use their email.
+
+Redeploy after setting the variables. The redirect URI must match exactly (https, path, no trailing slash).
+
+**Tests:** `src/shop/lib/social.test.ts`, `supabase/tests/social.test.sql`.
+
 ## 4. Environment variables (shop)
 
 All documented in `.env.example`. ★ = secret.
@@ -1034,6 +1083,10 @@ All documented in `.env.example`. ★ = secret.
 | `WHATSAPP_APP_SECRET` ★ / `WHATSAPP_VERIFY_TOKEN` ★ | optional | Incoming YES/NO replies webhook (signature + verify token) |
 | `MSG91_AUTH_KEY` ★ / `MSG91_API_BASE` / `MSG91_TEMPLATE_COD_CONFIRM` / `MSG91_TEMPLATE_OTP` | optional | SMS fallback (Flow templates) |
 | `PINCODE_LOOKUP_URL` | optional | PIN → city lookup URL with `{pin}`; state works offline without it |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` ★ | optional | Sign in with Google (§3.19) |
+| `FACEBOOK_APP_ID` / `FACEBOOK_APP_SECRET` ★ | optional | Sign in with Facebook (§3.19) |
+| `MICROSOFT_CLIENT_ID` / `MICROSOFT_CLIENT_SECRET` ★ / `MICROSOFT_TENANT` | optional | Sign in with Microsoft (§3.19); tenant defaults to `consumers` |
+| `SOCIAL_AUTH_TEST_BASE` | testing only | Points all three providers at a mock server; leave empty in production |
 | Existing: `NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` ★, `RESEND_API_KEY` ★, `EMAIL_FROM`, `BUSINESS_NOTIFICATION_EMAIL`, `IP_HASH_SALT` ★, `CRON_SECRET` ★ | yes | Shared with the main site |
 
 Use separate Supabase projects and Razorpay **test** keys for development/staging, and live keys only
