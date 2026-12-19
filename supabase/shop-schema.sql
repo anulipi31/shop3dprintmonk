@@ -2282,6 +2282,45 @@ exception when duplicate_object then null; end $$;
 -- verification). Admin → Customers → Guest buyers lists buyers who still have no linked account.
 create index if not exists shop_orders_guest_email_idx on public.shop_orders (lower(email)) where customer_id is null;
 
+-- Saves a delivery address (as stored on an order: fullName, phone, line1, line2, landmark, city,
+-- state, pincode) to the customer's address book, unless the same address (line 1, line 2, PIN) is
+-- already there or the book is full (20, as in the address book). The first address becomes the
+-- default for delivery and billing. Returns whether it was added.
+create or replace function public.shop_remember_address(p_customer_id uuid, p_address jsonb)
+returns boolean
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_name text := btrim(coalesce(p_address->>'fullName', ''));
+  v_phone text := btrim(coalesce(p_address->>'phone', ''));
+  v_line1 text := btrim(coalesce(p_address->>'line1', ''));
+  v_line2 text := nullif(btrim(coalesce(p_address->>'line2', '')), '');
+  v_city text := btrim(coalesce(p_address->>'city', ''));
+  v_state text := btrim(coalesce(p_address->>'state', ''));
+  v_pin text := btrim(coalesce(p_address->>'pincode', ''));
+  v_first boolean;
+begin
+  if p_customer_id is null or p_address is null or jsonb_typeof(p_address) <> 'object' then return false; end if;
+  if v_name = '' or v_phone = '' or v_line1 = '' or v_city = '' or v_state = '' or v_pin !~ '^[1-9][0-9]{5}$' then return false; end if;
+  -- One customer at a time, so two orders can't both add the "first" (default) address.
+  perform pg_advisory_xact_lock(hashtext('shop_addresses:' || p_customer_id::text));
+  if not exists (select 1 from shop_customers where id = p_customer_id and status = 'active') then return false; end if;
+  if exists (
+    select 1 from shop_addresses a
+     where a.customer_id = p_customer_id and a.pincode = v_pin
+       and lower(btrim(a.line1)) = lower(v_line1) and lower(coalesce(btrim(a.line2), '')) = lower(coalesce(v_line2, ''))
+  ) then return false; end if;
+  if (select count(*) from shop_addresses where customer_id = p_customer_id) >= 20 then return false; end if;
+  v_first := not exists (select 1 from shop_addresses where customer_id = p_customer_id);
+  insert into shop_addresses (customer_id, full_name, phone, line1, line2, landmark, city, state, pincode, country, is_default_shipping, is_default_billing)
+  values (p_customer_id, left(v_name, 120), left(v_phone, 20), left(v_line1, 200), left(v_line2, 200),
+          left(nullif(btrim(coalesce(p_address->>'landmark', '')), ''), 120), left(v_city, 80), left(v_state, 80), v_pin, 'IN', v_first, v_first);
+  return true;
+end;
+$$;
+
 create or replace function public.shop_link_guest_orders(p_customer_id uuid)
 returns integer
 language plpgsql
@@ -2291,17 +2330,45 @@ as $$
 declare
   v_email text;
   v_count integer;
+  v_addrs jsonb[];
+  v_addr jsonb;
 begin
   select lower(email) into v_email
     from shop_customers
    where id = p_customer_id and status = 'active' and email_verified_at is not null;
   if v_email is null then return 0; end if;
-  update shop_orders set customer_id = p_customer_id
-   where customer_id is null and lower(email) = v_email;
-  get diagnostics v_count = row_count;
+  with linked as (
+    update shop_orders set customer_id = p_customer_id
+     where customer_id is null and lower(email) = v_email
+    returning shipping_address, created_at
+  )
+  select count(*), array_agg(shipping_address order by created_at desc) into v_count, v_addrs from linked;
+  -- Their delivery addresses go to the address book, newest first (so the newest becomes the default).
+  if v_count > 0 then
+    foreach v_addr in array v_addrs loop
+      perform shop_remember_address(p_customer_id, v_addr);
+    end loop;
+  end if;
   return v_count;
 end;
 $$;
+
+-- Backfill: customers with an empty address book get the delivery address of their latest order
+-- (orders linked or placed before addresses were remembered). Only empty books are touched, so
+-- re-running this file changes nothing for anyone who already has an address.
+do $$
+declare r record;
+begin
+  for r in
+    select distinct on (o.customer_id) o.customer_id, o.shipping_address
+      from public.shop_orders o
+      join public.shop_customers c on c.id = o.customer_id and c.status = 'active'
+     where not exists (select 1 from public.shop_addresses a where a.customer_id = o.customer_id)
+     order by o.customer_id, o.created_at desc
+  loop
+    perform public.shop_remember_address(r.customer_id, r.shipping_address);
+  end loop;
+end $$;
 
 -- One row per guest email: latest name/phone, order count, value of orders not cancelled,
 -- refunded or awaiting payment, last order date, whether an account with that email exists,

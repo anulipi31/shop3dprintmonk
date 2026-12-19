@@ -960,13 +960,23 @@ order date. Search by name, email or phone. Click a buyer to see their orders. *
 verified yet* means an account with that email exists but its email isn't verified, so the orders
 haven't moved yet. Data comes from `shop_guest_buyers`.
 
+**Delivery addresses join the address book.** The delivery address of every order that belongs to
+an account is saved to that customer's *Addresses* (database function `shop_remember_address`):
+- when guest orders are added to an account (newest order first, so its address becomes the default);
+- when a signed-in customer places an order, or creates the account at checkout.
+
+The same address (line 1, line 2 and PIN, ignoring letter case) is never saved twice, the book stops
+at 20 like the address book itself, and the first address becomes the default for delivery and
+billing. Re-running `shop-schema.sql` also fills empty address books from each customer's latest order
+(older accounts); books that already have an address are left alone.
+
 **Require an account to check out** (Store settings → Storefront features, off by default). When on,
 a shopper who isn't signed in must sign in, use a one-time code (if switched on), or choose a password
 on the checkout page. The account is created with the order. The server enforces it: an order from a
 guest without a password is refused, and an email that already has an account is asked to sign in.
 Quote pay links (§3.10) still work without an account.
 
-**Tests:** `src/shop/lib/guest-orders.test.ts`, `supabase/tests/guest-orders.test.sql`.
+**Tests:** `src/shop/lib/guest-orders.test.ts`, `supabase/tests/guest-orders.test.sql`, `supabase/tests/remember-address.test.sql`.
 
 **Manual test (staging):**
 1. Order as a guest with an email you can read. Admin → Customers → *Guest buyers* lists you.
