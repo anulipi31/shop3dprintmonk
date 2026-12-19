@@ -3,7 +3,7 @@
 export type CustomizationChoice = { label: string; priceDelta: number };
 
 /** Fonts for the live personalisation preview (system font stacks, nothing to download). */
-export const PREVIEW_FONTS = ["sans", "serif", "script", "mono", "rounded"] as const;
+export const PREVIEW_FONTS = ["sans", "serif", "script", "mono", "rounded", "stencil"] as const;
 export type PreviewFont = (typeof PREVIEW_FONTS)[number];
 /**
  * Where a text option is drawn on a product photo for the live preview. Positions and sizes are

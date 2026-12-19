@@ -18,7 +18,8 @@ import type { CustomizationInput, ProductDetail, VariantView } from "@/shop/lib/
 import { track } from "@/lib/analytics";
 import { api, ApiError } from "./api";
 import { QuantityStepper } from "./CartDrawer";
-import { PersonalisationPreview } from "./PersonalisationPreview";
+import { fontForChoice, isFontOption } from "@/shop/lib/preview";
+import { setLivePreview } from "./previewStore";
 import { useShop } from "./ShopProvider";
 import { Price } from "./ui";
 
@@ -61,6 +62,23 @@ export function ProductPurchase({ product, compact = false, onAdded, livePreview
   const sizes = sizeRows(product.variants);
   const dims = variant ? formatDims(variant.dimensionsMm) : null;
   const previewFor = (o: ProductDetail["customization"][number]) => (livePreview && o.type === "text" && o.preview ? o.preview : null);
+  // Live preview on the main product photo: the first text option with a preview, in the font the
+  // shopper picked (a "Font"/"Style" choice), drawn by ProductGallery once something is typed.
+  const previewOpt = compact ? undefined : product.customization.find((o) => !!previewFor(o));
+  const fontOpt = product.customization.find((o) => o.type === "select" && isFontOption(o.label));
+  const pickedFont = fontOpt ? fontForChoice(custom[fontOpt.id] as string | undefined) : null;
+  const typed = previewOpt ? ((custom[previewOpt.id] as string) ?? "").trim() : "";
+  const basePreview = previewOpt ? previewFor(previewOpt) : null;
+  const livePreviewConfig = useMemo(() => (basePreview && pickedFont ? { ...basePreview, font: pickedFont } : basePreview), [basePreview, pickedFont]);
+  // The colour picked also changes the main photo (a photo for that colour, or a recoloured preview).
+  const colourAxis = product.axes.find((a) => isColourAxis(a.name))?.name ?? null;
+  const colour = colourAxis ? sel[colourAxis] ?? null : null;
+  const defaultColour = colourAxis ? product.variants[0]?.options[colourAxis] ?? null : null;
+  useEffect(() => {
+    if (compact) return;
+    setLivePreview({ productId: product.id, colour, defaultColour, preview: livePreviewConfig, text: livePreviewConfig ? typed : "" });
+  }, [compact, livePreviewConfig, typed, product.id, colour, defaultColour]);
+  useEffect(() => () => { if (!compact) setLivePreview(null); }, [compact]);
 
   const comboExists = (axis: string, value: string) =>
     product.variants.some((v) => v.options[axis] === value && product.axes.every((a) => a.name === axis || v.options[a.name] === sel[a.name]));
@@ -223,17 +241,8 @@ export function ProductPurchase({ product, compact = false, onAdded, livePreview
                     });
                   }} aria-invalid={!!errors[o.id]} aria-describedby={errors[o.id] ? `c-${o.id}-err` : undefined} />
                   <p className="field-hint">{((custom[o.id] as string) ?? "").length}/{o.maxLength} characters{o.help ? ` · ${o.help}` : ""}</p>
-                  {previewFor(o) && (
-                    <div className="mt-2 max-w-[260px]">
-                      <PersonalisationPreview
-                        url={product.images[previewFor(o)!.image]?.url ?? product.images[0]?.url}
-                        preview={previewFor(o)!}
-                        text={((custom[o.id] as string) ?? "").trim() || o.placeholder || "Your text"}
-                        sizes="260px"
-                        label={`Preview of ${o.label.toLowerCase()} on the product`}
-                      />
-                      <p className="mt-1 text-xs text-muted">Preview only — the final print may differ slightly in size and position.</p>
-                    </div>
+                  {previewOpt?.id === o.id && typed && (
+                    <a href="#product-gallery" className="mt-1 inline-flex text-sm font-semibold text-accent-ink underline lg:hidden">See it on the photo ↑</a>
                   )}
                 </>
               )}

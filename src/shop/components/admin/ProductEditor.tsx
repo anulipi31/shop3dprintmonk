@@ -112,6 +112,7 @@ export function ProductEditor({ initial, categories, collections, gift, bulk }: 
               <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" /> No photos – shows a placeholder
             </p>
           )}
+          <p className="mb-3 text-xs text-muted">Tip: put a colour name in a photo&apos;s alt text (e.g. &ldquo;White on Blue&rdquo;) and the shop shows that photo when a customer picks that colour.</p>
           <ul className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             {p.images.map((img, i) => (
               <li key={img.url} draggable onDragStart={() => setDragIdx(i)} onDragOver={(e) => e.preventDefault()} onDrop={() => { if (dragIdx != null) moveImage(dragIdx, i); setDragIdx(null); }} className={`rounded-xl border bg-white p-2 ${i === 0 ? "border-accent" : "border-line"}`}>
