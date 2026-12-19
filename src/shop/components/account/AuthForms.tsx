@@ -80,21 +80,46 @@ export function RegisterForm({ next }: { next?: string }) {
   const router = useRouter();
   const { refreshCart } = useShop();
   const [f, setF] = useState({ fullName: "", email: "", phone: "", password: "", marketingOptIn: false, website: "" });
+  // Step 2: the emailed code. No account exists until it's right.
+  const [sentTo, setSentTo] = useState<string | null>(null);
+  const [code, setCode] = useState("");
   const s = useSubmit();
+  const sendCode = () => s.run(async () => {
+    const r = await api<{ codeSent?: boolean; sentTo?: string }>("/account/register", { body: f });
+    if (r.codeSent) { setSentTo(r.sentTo ?? f.email); setCode(""); }
+  });
+  if (sentTo)
+    return (
+      <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); s.run(async () => { await api("/account/register", { body: { ...f, code } }); await refreshCart(); router.push(next ? safeNext(next) : shopHref("/account?welcome=1")); router.refresh(); }); }}>
+        <Notice tone="success">We emailed a 6-digit code to <strong>{sentTo}</strong>. Enter it to confirm your email and create your account.</Notice>
+        {s.error && <Notice tone="danger">{s.error}</Notice>}
+        <div>
+          <label htmlFor="r-code" className="field-label">6-digit code</label>
+          <input id="r-code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))} className="input text-center font-mono text-xl tracking-[0.4em]" aria-invalid={!!s.fields.code} />
+          {s.fields.code && <p className="field-error">{s.fields.code}</p>}
+          <p className="mt-1 text-xs text-muted">The code expires in 10 minutes. Check your spam folder if it hasn&apos;t arrived.</p>
+        </div>
+        <Submit busy={s.busy}>Confirm and create account</Submit>
+        <div className="flex flex-wrap justify-between gap-2 text-sm">
+          <button type="button" className="font-semibold text-accent-ink hover:underline" disabled={s.busy} onClick={sendCode}>Send a new code</button>
+          <button type="button" className="text-muted hover:underline" onClick={() => { setSentTo(null); setCode(""); }}>Change details</button>
+        </div>
+      </form>
+    );
   return (
-    <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); s.run(async () => { await api("/account/register", { body: f }); await refreshCart(); router.push(next ? safeNext(next) : shopHref("/account?welcome=1")); router.refresh(); }); }}>
+    <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); sendCode(); }}>
       {s.error && <Notice tone="danger">{s.error}</Notice>}
       <Field label="Full name" autoComplete="name" value={f.fullName} onChange={(v) => setF({ ...f, fullName: v })} error={s.fields.fullName} />
-      <Field label="Email" type="email" autoComplete="email" value={f.email} onChange={(v) => setF({ ...f, email: v })} error={s.fields.email} />
+      <Field label="Email" type="email" autoComplete="email" value={f.email} onChange={(v) => setF({ ...f, email: v })} error={s.fields.email} hint="We'll email you a code to confirm it" />
       <div>
-        <label htmlFor="r-phone" className="field-label">Mobile number <span className="font-normal text-muted">(optional)</span></label>
-        <input id="r-phone" type="tel" inputMode="tel" autoComplete="tel" value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} className="input" aria-invalid={!!s.fields.phone} />
-        {s.fields.phone && <p className="field-error">{s.fields.phone}</p>}
+        <label htmlFor="r-phone" className="field-label">Mobile number</label>
+        <input id="r-phone" type="tel" inputMode="tel" autoComplete="tel" required value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} className="input" aria-invalid={!!s.fields.phone} placeholder="10-digit mobile" />
+        {s.fields.phone ? <p className="field-error">{s.fields.phone}</p> : <p className="mt-1 text-xs text-muted">For delivery updates</p>}
       </div>
       <Field label="Password" type="password" autoComplete="new-password" value={f.password} onChange={(v) => setF({ ...f, password: v })} error={s.fields.password} hint="At least 8 characters, with letters and a number" />
       <input tabIndex={-1} aria-hidden="true" className="hidden" value={f.website} onChange={(e) => setF({ ...f, website: e.target.value })} autoComplete="off" />
       <label className="flex cursor-pointer items-center gap-3 text-sm"><input type="checkbox" className="h-5 w-5 accent-[var(--color-accent-ink)]" checked={f.marketingOptIn} onChange={(e) => setF({ ...f, marketingOptIn: e.target.checked })} /> Send me new products and offers</label>
-      <Submit busy={s.busy}>Create account</Submit>
+      <Submit busy={s.busy}>Continue</Submit>
       <p className="text-center text-xs text-muted">By creating an account you agree to our <Link href={shopHref("/policies/terms")} className="underline">terms</Link> and <Link href={shopHref("/policies/privacy")} className="underline">privacy policy</Link>.</p>
       <p className="text-center text-sm text-muted">Already have an account? <Link href={shopHref("/account/login")} className="font-semibold text-accent-ink hover:underline">Sign in</Link></p>
     </form>

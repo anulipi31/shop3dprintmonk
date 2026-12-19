@@ -27,7 +27,8 @@ export function waLink(number: string | null | undefined, text: string): string 
 }
 
 export type Badge = { key: "made" | "secure" | "returns" | "invoice"; text: string };
-export function trustBadges(s: { trustBadgesEnabled: boolean; badgeMadeIn: string; badgeSecure: string; badgeReturns: string; badgeInvoice: string }): Badge[] {
+/** `onlinePay: false` (online payment off or not set up) drops the secure-payment badge, which promises UPI and cards. */
+export function trustBadges(s: { trustBadgesEnabled: boolean; badgeMadeIn: string; badgeSecure: string; badgeReturns: string; badgeInvoice: string }, opts: { onlinePay?: boolean } = {}): Badge[] {
   if (!s.trustBadgesEnabled) return [];
   const all: Badge[] = [
     { key: "made", text: s.badgeMadeIn },
@@ -35,7 +36,7 @@ export function trustBadges(s: { trustBadgesEnabled: boolean; badgeMadeIn: strin
     { key: "returns", text: s.badgeReturns },
     { key: "invoice", text: s.badgeInvoice },
   ];
-  return all.map((b) => ({ ...b, text: b.text.trim() })).filter((b) => b.text);
+  return all.map((b) => ({ ...b, text: b.text.trim() })).filter((b) => b.text && !(b.key === "secure" && opts.onlinePay === false));
 }
 
 export type Faq = { id: string; question: string; answer: string; scope: "product" | "category" };

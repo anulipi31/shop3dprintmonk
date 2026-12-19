@@ -19,7 +19,7 @@ export default async function AccountHome({ searchParams }: { searchParams: Prom
   return (
     <div className="space-y-6">
       <h1 className="h-section">Hi, {customer.fullName.split(" ")[0]}</h1>
-      {sp.welcome && <Notice tone="success">Welcome to the 3D PRINTMONK Shop! We&apos;ve emailed you a link to confirm your address.</Notice>}
+      {sp.welcome && <Notice tone="success">Welcome to the 3D PRINTMONK Shop! Your email is confirmed and your account is ready.</Notice>}
       {sp.reset && <Notice tone="success">Your password has been changed.</Notice>}
       {!customer.emailVerified && <Notice tone="warning">Please confirm your email address ({customer.email}). <ResendVerification /></Notice>}
       <div className="grid gap-4 sm:grid-cols-3">

@@ -7,6 +7,7 @@ import { db } from "@/shop/server/db";
 import { canMessage, messagingIntegrations } from "@/shop/server/messaging";
 import { otpPhoneAvailable } from "@/shop/server/otp";
 import { getSettings } from "@/shop/server/settings";
+import { onlinePaymentsAvailable } from "@/shop/server/env";
 
 export const metadata = noIndex("Checkout");
 export const dynamic = "force-dynamic";
@@ -42,7 +43,8 @@ export default async function CheckoutPage() {
           gift: settings.marketing.giftOptionsEnabled || settings.marketing.giftWrapEnabled
             ? { message: settings.marketing.giftOptionsEnabled, maxMessage: settings.marketing.giftMessageMaxLength, wrap: settings.marketing.giftWrapEnabled, wrapPrice: settings.marketing.giftWrapPrice }
             : null,
-          badges: trustBadges(settings.support),
+          badges: trustBadges(settings.support, { onlinePay: onlinePaymentsAvailable(settings) }),
+          onlinePay: onlinePaymentsAvailable(settings),
         }}
       />
     </div>

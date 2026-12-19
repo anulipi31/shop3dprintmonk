@@ -13,9 +13,9 @@ import { FreeShippingMeter, QuantityStepper, useCartMutations } from "./CartDraw
 import { useShop } from "./ShopProvider";
 import { EmptyState, Notice, ProductPlaceholder, Skeleton } from "./ui";
 
-export function CartPage() {
+export function CartPage({ onlinePay = true }: { /** Online payment on and set up. */ onlinePay?: boolean } = {}) {
   const { cart, cartLoading } = useShop();
-  const { busy, setQty, remove, saveForLater } = useCartMutations();
+  const m = useCartMutations();
 
   if (cartLoading && !cart)
     return (
@@ -31,7 +31,36 @@ export function CartPage() {
       </EmptyState>
     );
 
-  const Line = ({ l, saved = false }: { l: PublicCart["lines"][number]; saved?: boolean }) => (
+
+  return (
+    <div className="grid items-start gap-8 lg:grid-cols-[1fr_380px]">
+      <div>
+        {cart.lines.length > 0 ? (
+          <section className="card px-5" aria-label="Items in your cart">
+            <ul className="divide-y divide-line">{cart.lines.map((l) => <CartLine key={l.id} l={l} m={m} />)}</ul>
+          </section>
+        ) : (
+          <Notice>Your cart is empty — items you saved for later are below.</Notice>
+        )}
+        {cart.saved.length > 0 && (
+          <section className="mt-8" aria-labelledby="saved-h">
+            <h2 id="saved-h" className="text-lg font-bold">Saved for later ({cart.saved.length})</h2>
+            <div className="card mt-3 px-5"><ul className="divide-y divide-line">{cart.saved.map((l) => <CartLine key={l.id} l={l} saved m={m} />)}</ul></div>
+          </section>
+        )}
+        <Link href={shopHref("/products")} className="mt-6 inline-flex items-center gap-2 font-semibold text-accent-ink hover:underline"><ArrowLeft className="h-4 w-4" /> Continue shopping</Link>
+      </div>
+      {cart.lines.length > 0 && <CartSummary cart={cart} onlinePay={onlinePay} />}
+    </div>
+  );
+}
+
+type Mutations = ReturnType<typeof useCartMutations>;
+
+/** One cart line (also used on Account → Saved for later). */
+export function CartLine({ l, saved = false, m }: { l: PublicCart["lines"][number]; saved?: boolean; m: Mutations }) {
+  const { busy, setQty, remove, saveForLater } = m;
+  return (
     <li className={`flex gap-4 py-5 ${busy === l.id ? "opacity-60" : ""}`}>
       <Link href={lineHref(l)} className="relative h-24 w-24 shrink-0 overflow-hidden rounded-xl border border-line sm:h-28 sm:w-28">
         {l.imageUrl ? <Image src={l.imageUrl} alt="" fill sizes="112px" className="object-cover" /> : <ProductPlaceholder name={l.name} className="h-full w-full" />}
@@ -65,28 +94,6 @@ export function CartPage() {
         </div>
       </div>
     </li>
-  );
-
-  return (
-    <div className="grid items-start gap-8 lg:grid-cols-[1fr_380px]">
-      <div>
-        {cart.lines.length > 0 ? (
-          <section className="card px-5" aria-label="Items in your cart">
-            <ul className="divide-y divide-line">{cart.lines.map((l) => <Line key={l.id} l={l} />)}</ul>
-          </section>
-        ) : (
-          <Notice>Your cart is empty — items you saved for later are below.</Notice>
-        )}
-        {cart.saved.length > 0 && (
-          <section className="mt-8" aria-labelledby="saved-h">
-            <h2 id="saved-h" className="text-lg font-bold">Saved for later ({cart.saved.length})</h2>
-            <div className="card mt-3 px-5"><ul className="divide-y divide-line">{cart.saved.map((l) => <Line key={l.id} l={l} saved />)}</ul></div>
-          </section>
-        )}
-        <Link href={shopHref("/products")} className="mt-6 inline-flex items-center gap-2 font-semibold text-accent-ink hover:underline"><ArrowLeft className="h-4 w-4" /> Continue shopping</Link>
-      </div>
-      {cart.lines.length > 0 && <CartSummary cart={cart} />}
-    </div>
   );
 }
 
@@ -153,7 +160,7 @@ export function SummaryRows({ cart, shippingKnown = false }: { cart: PublicCart;
   );
 }
 
-function CartSummary({ cart }: { cart: PublicCart }) {
+function CartSummary({ cart, onlinePay }: { cart: PublicCart; onlinePay: boolean }) {
   return (
     <aside className="card space-y-5 p-6 lg:sticky lg:top-36" aria-label="Order summary">
       <h2 className="text-lg font-bold">Order summary</h2>
@@ -167,7 +174,26 @@ function CartSummary({ cart }: { cart: PublicCart }) {
       ) : (
         <Link href={shopHref("/checkout")} className="flex h-13 w-full items-center justify-center rounded-full bg-accent font-semibold text-ink-950 hover:bg-accent-soft">Proceed to checkout</Link>
       )}
-      <p className="flex items-center justify-center gap-2 text-xs text-muted"><ShieldCheck className="h-4 w-4" /> Secure checkout · UPI, cards, net banking</p>
+      <p className="flex items-center justify-center gap-2 text-xs text-muted"><ShieldCheck className="h-4 w-4" /> {onlinePay ? "Secure checkout · UPI, cards, net banking" : "Secure checkout · Cash on delivery"}</p>
     </aside>
+  );
+}
+
+/** Account → Saved for later: the items moved out of the cart, with Move to cart and Remove. */
+export function SavedForLater() {
+  const { cart, cartLoading } = useShop();
+  const m = useCartMutations();
+  if (cartLoading && !cart) return <Skeleton className="h-40" />;
+  const saved = cart?.saved ?? [];
+  if (!saved.length)
+    return (
+      <EmptyState icon={<Bookmark className="h-7 w-7" />} title="Nothing saved for later" action={<Link href={shopHref("/cart")} className="inline-flex h-12 items-center rounded-full bg-ink-900 px-7 font-semibold text-white hover:bg-ink-700">Go to cart</Link>}>
+        In your cart, tap “Save for later” on an item to keep it here without buying it now.
+      </EmptyState>
+    );
+  return (
+    <section className="card px-5" aria-label="Saved for later">
+      <ul className="divide-y divide-line">{saved.map((l) => <CartLine key={l.id} l={l} saved m={m} />)}</ul>
+    </section>
   );
 }

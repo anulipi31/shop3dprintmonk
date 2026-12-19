@@ -14,6 +14,7 @@ import { getBanners, getCategories, getCollections, listProducts } from "@/shop/
 import { getLiveCampaign } from "@/shop/server/campaigns";
 import { getLooks } from "@/shop/server/looks";
 import { getSettings } from "@/shop/server/settings";
+import { onlinePaymentsAvailable } from "@/shop/server/env";
 import type { ProductCardData } from "@/shop/lib/types";
 
 export const revalidate = 60;
@@ -60,7 +61,9 @@ export default async function ShopHome() {
             { icon: Boxes, t: "Printed in our Delhi farm", d: "Every piece made & checked in-house" },
             { icon: Truck, t: "Ships across India", d: settings.shipping.methods[0]?.freeAbove ? `Free shipping over ₹${settings.shipping.methods[0].freeAbove}` : "Tracked delivery" },
             { icon: Paintbrush, t: "Personalise it", d: "Names, colours & messages" },
-            { icon: ShieldCheck, t: "Secure payments", d: `UPI, cards, net banking${settings.payments.codEnabled ? ", COD" : ""}` },
+            onlinePaymentsAvailable(settings)
+              ? { icon: ShieldCheck, t: "Secure payments", d: `UPI, cards, net banking${settings.payments.codEnabled ? ", COD" : ""}` }
+              : { icon: ShieldCheck, t: "Cash on delivery", d: "Pay in cash or UPI when it arrives" },
           ].map(({ icon: Icon, t, d }) => (
             <li key={t} className="flex items-start gap-3">
               <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-paper-2 text-accent-ink"><Icon className="h-5 w-5" /></span>

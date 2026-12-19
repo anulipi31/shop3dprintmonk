@@ -12,7 +12,7 @@ export default async function RegisterPage({ searchParams }: { searchParams: Pro
   return (
     <>
       <h1 className="h-section">Create an account</h1>
-      <p className="mt-2 text-muted">It takes 30 seconds. We&apos;ll email you a link to confirm your address.</p>
+      <p className="mt-2 text-muted">It takes a minute. We&apos;ll email you a 6-digit code to confirm your address.</p>
       <div className="mt-8"><RegisterForm next={next} /></div>
     </>
   );

@@ -29,7 +29,7 @@ export function AddressFields({ value, onChange, errors = {}, prefix, autofill =
       {field("landmark", "Landmark", { maxLength: 120 }, true)}
       {field("pincode", "PIN code", { autoComplete: "postal-code", inputMode: "numeric", required: true, maxLength: 6, pattern: "[1-9][0-9]{5}" })}
       {field("city", "City / town", { autoComplete: "address-level2", required: true, maxLength: 80 })}
-      {filled && <p className="-mt-2 text-xs text-muted sm:col-span-2" role="status">City and state filled from the PIN code — change them if needed.</p>}
+      {filled && <p className="-mt-2 text-xs text-muted sm:col-span-2" role="status">{filled} filled from the PIN code — change {filled === "City and state" ? "them" : "it"} if needed.</p>}
       <div>
         <label htmlFor={`${id}-state`} className="field-label">State / UT</label>
         <select id={`${id}-state`} className="input" value={value.state} onChange={set("state")} required autoComplete="address-level1" aria-invalid={!!err("state")}>
@@ -52,7 +52,8 @@ function usePinAutofill(enabled: boolean, value: AddressValue, onChange: (v: Add
   useEffect(() => {
     latest.current = { value, onChange };
   });
-  const [filled, setFilled] = useState(false);
+  /** What the last autofill filled ("State", "City" or "City and state"), for the hint under the fields. */
+  const [filled, setFilled] = useState<string | null>(null);
   const pin = /^[1-9]\d{5}$/.test(value.pincode) ? value.pincode : null;
   useEffect(() => {
     if (!enabled || !pin) return;
@@ -69,7 +70,8 @@ function usePinAutofill(enabled: boolean, value: AddressValue, onChange: (v: Add
         last.current = { city: r.place.city ?? last.current.city, state: r.place.state ?? last.current.state };
         if (changed && (next.city !== v.city || next.state !== v.state)) {
           latest.current.onChange(next);
-          setFilled(true);
+          const city = next.city !== v.city, state = next.state !== v.state;
+          setFilled(city && state ? "City and state" : city ? "City" : "State");
         }
       } catch {
         /* autofill is a convenience — typing still works */

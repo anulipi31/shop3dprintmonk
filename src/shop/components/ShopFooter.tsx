@@ -6,7 +6,7 @@ import { mainSiteHref, shopHref } from "@/shop/config";
 import type { ShopSettings } from "@/shop/lib/settings-schema";
 import type { NavCategory } from "./ShopHeader";
 
-export function ShopFooter({ settings, categories }: { settings: ShopSettings; categories: NavCategory[] }) {
+export function ShopFooter({ settings, categories, onlinePay = true }: { settings: ShopSettings; categories: NavCategory[]; /** Online payment on and set up. */ onlinePay?: boolean }) {
   const s = settings.store;
   const wa = s.whatsapp ? `https://wa.me/${s.whatsapp.replace(/\D/g, "")}?text=${encodeURIComponent("Hello 3D PRINTMONK, I have a question about the shop.")}` : null;
   return (
@@ -54,7 +54,7 @@ export function ShopFooter({ settings, categories }: { settings: ShopSettings; c
         <div className="container-x flex flex-col gap-3 py-6 text-xs text-ink-400 sm:flex-row sm:items-center sm:justify-between">
           <p>© {new Date().getFullYear()} {s.legalName || "3D PRINTMONK"}. Prices in INR, inclusive of GST.{s.gstin ? ` GSTIN ${s.gstin}.` : ""}</p>
           <p className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span>Secure payments: UPI · Cards · Net banking · Wallets{settings.payments.codEnabled ? " · COD" : ""}</span>
+            <span>{onlinePay ? <>Secure payments: UPI · Cards · Net banking · Wallets{settings.payments.codEnabled ? " · COD" : ""}</> : settings.payments.codEnabled ? "Pay by cash or UPI on delivery" : null}</span>
             <a href={mainSiteHref("/")} className="hover:text-white">3dprintmonk.com</a>
           </p>
         </div>

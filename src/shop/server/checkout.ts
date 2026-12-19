@@ -66,7 +66,7 @@ export async function checkoutQuote(input: CheckoutQuoteInput) {
   const prepaid = prepaidOn && online
     ? { amount: online.totals.prepaidDiscount, label: p.prepaidDiscountType === "percent" ? `${p.prepaidDiscountValue}% off${p.prepaidDiscountMax > 0 ? ` (up to ${formatINR(p.prepaidDiscountMax)})` : ""}` : `${formatINR(p.prepaidDiscountValue)} off` }
     : null;
-  return { cart, service, methods, cod: codAllowed, partialCod, razorpayAvailable: onlinePaymentsAvailable(settings), prepaid, upiFirst: p.upiFirst && onlinePaymentsAvailable(settings) };
+  return { cart, service, methods, makingDays: leadDays, cod: codAllowed, partialCod, razorpayAvailable: onlinePaymentsAvailable(settings), prepaid, upiFirst: p.upiFirst && onlinePaymentsAvailable(settings) };
 }
 
 /**
@@ -273,13 +273,19 @@ export async function placeOrder(input: CheckoutInput, ip: string): Promise<Plac
     }).then(() => {}, (e: unknown) => console.error("[shop] bundle note failed:", e));
   }
 
+  // Accounts made before mobile numbers were required (or by a one-time email code) get the
+  // checkout mobile number, so every customer ends up with one.
+  if (customer && !customer.phone)
+    await db().from("shop_customers").update({ phone: input.contact.phone }).eq("id", customer.id).is("phone", null)
+      .then(({ error }) => { if (error) console.error("[shop] save customer mobile failed:", error.message); });
+
   // Optional account creation during checkout (after the order is safely stored).
   if (input.createAccount && !customer && input.password) {
     try {
       const { customer: c, verifyToken } = await registerCustomer({ fullName: input.contact.fullName, email: input.contact.email, phone: input.contact.phone, password: input.password, marketingOptIn: input.marketingOptIn });
       await db().from("shop_orders").update({ customer_id: c.id }).eq("id", placed.id);
       await startCustomerSession(c.id);
-      await sendWelcomeVerification(c, verifyToken);
+      if (verifyToken) await sendWelcomeVerification(c, verifyToken);
     } catch (e) {
       if (!(e instanceof ShopError && e.code === "exists")) console.error("[shop] checkout account creation failed:", e);
     }

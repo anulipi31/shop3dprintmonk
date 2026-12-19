@@ -976,6 +976,38 @@ Quote pay links (§3.10) still work without an account.
    Placing the order creates the account and signs you in. With an email that already has an account,
    the order is refused with *Please sign in*.
 
+### 3.18 Sign-up, saved items and payment wording
+
+**Sign-up confirms the email first.** The sign-up page asks for name, email, **mobile number (required)**
+and password, then emails a 6-digit code. The account is created only when the right code is entered,
+already verified, and the customer is signed in. It uses the same hashed, single-use, rate-limited
+codes as one-time sign-in (`shop_login_codes`, 10 minutes, 5 tries, 3 codes per 15 minutes), kept
+apart from sign-in codes, so a sign-up code can't sign anyone in. *Profile & security* also needs a
+mobile number now. Older accounts without one (or made by a one-time email code) get the mobile number
+from their next order. Accounts created with *Create an account* at checkout still get a verification
+link by email, because the order is placed in the same step.
+
+**Account → Saved for later** lists the items moved out of the cart with *Save for later*, with *Move
+to cart* and *Remove*. The wishlist no longer asks signed-in customers to sign in.
+
+**Online payment off** (Store settings → Payments, or Razorpay keys not set): the product page, cart,
+checkout, homepage and footer stop mentioning UPI, cards, net banking or Razorpay, the secure-payment
+trust badge is hidden, and checkout starts on cash on delivery with a *Place order* button.
+
+**Checkout delivery dates** are for the whole order: they include the making time of the slowest item
+in the cart (said under the delivery options), and before a PIN code is entered they're the all-India
+estimate (also said there). With the same product and PIN they match the product page.
+
+**PIN autofill** fills the state from the PIN offline. The city needs `PINCODE_LOOKUP_URL` (§4), e.g.
+`https://api.postalpincode.in/pincode/{pin}`. The note under the address says what was filled.
+
+**Product options vs store gift wrap.** A product's own personalisation option named "Gift wrap"
+(like the sample keychain's, +₹30) is separate from the store's gift wrap add-on (§3.13). Turning the
+store add-on off doesn't remove a product option: delete it in Admin → Products → the product →
+Personalisation. Items already in carts keep the price they were added with until removed.
+
+**Tests:** `src/shop/lib/storefront-review.test.ts`.
+
 ## 4. Environment variables (shop)
 
 All documented in `.env.example`. ★ = secret.

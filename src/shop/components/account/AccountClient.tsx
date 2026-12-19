@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
-import { Heart, LoaderCircle, LogOut, MapPin, Package, ShieldCheck, Sparkles, Trash2, User } from "lucide-react";
+import { Bookmark, Heart, LoaderCircle, LogOut, MapPin, Package, ShieldCheck, Sparkles, Trash2, User } from "lucide-react";
 import { shopHref } from "@/shop/config";
 import { api, ApiError } from "../api";
 import { AddressFields, emptyAddress, type AddressValue } from "../checkout/AddressFields";
@@ -15,6 +15,7 @@ const NAV = [
   { href: "/account/orders", label: "Orders", icon: Package },
   { href: "/account/addresses", label: "Addresses", icon: MapPin },
   { href: "/wishlist", label: "Wishlist", icon: Heart },
+  { href: "/account/saved", label: "Saved for later", icon: Bookmark },
   { href: "/account/security", label: "Profile & security", icon: ShieldCheck },
 ];
 

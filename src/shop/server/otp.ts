@@ -34,11 +34,8 @@ export async function requestLoginCode(raw: string, ip: string) {
   if (!id) throw new ShopError("Enter your email address or 10-digit mobile number.", 422, "identifier", { identifier: "Enter a valid email or mobile number" });
   if (id.kind === "phone" && !otpPhoneAvailable()) throw new ShopError("Codes can only be sent by email right now. Please enter your email address.", 422, "identifier", { identifier: "Use your email address" });
 
-  if (!(await shopRateLimit("otp-send-ip", hashIp(ip), 6, 10 * 60_000)).ok) throw new ShopError("Too many codes requested. Please wait a few minutes.", 429);
   const h = idHash(id);
-  const { data: last } = await db().from("shop_login_codes").select("created_at").eq("identifier_hash", h).order("created_at", { ascending: false }).limit(1).maybeSingle();
-  if (last && Date.now() - new Date(last.created_at).getTime() < OTP_RESEND_SECONDS * 1000) throw new ShopError(`Please wait ${OTP_RESEND_SECONDS} seconds before asking for a new code.`, 429, "cooldown");
-  if (!(await shopRateLimit("otp-send-id", h, OTP_MAX_SENDS, OTP_SEND_WINDOW_MS)).ok) throw new ShopError("Too many codes for this account. Please wait 15 minutes.", 429);
+  await assertCanSend(h, ip);
 
   const result = { ok: true as const, channel: id.kind === "email" ? "email" : "phone", sentTo: maskIdentifier(id) };
   // Mobile codes only go to numbers that belong to an account (no account is created from a phone number).
@@ -48,21 +45,7 @@ export async function requestLoginCode(raw: string, ip: string) {
     if (!data?.length) return result;
   }
 
-  const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
-  const salt = randomToken(12);
-  // Only the newest code works.
-  await db().from("shop_login_codes").update({ consumed_at: new Date().toISOString() }).eq("identifier_hash", h).is("consumed_at", null);
-  must(
-    await db().from("shop_login_codes").insert({
-      identifier_hash: h,
-      channel: id.kind,
-      salt,
-      code_hash: codeHash(salt, code),
-      expires_at: new Date(Date.now() + OTP_TTL_MINUTES * 60_000).toISOString(),
-      ip_hash: hashIp(ip),
-    }),
-    "store code",
-  );
+  const code = await storeCode(h, id.kind, ip);
   if (id.kind === "email") {
     const r = await sendLoginCode(id.value, code, OTP_TTL_MINUTES);
     if (!r.ok) throw new ShopError("We couldn't send the email right now. Please try again or sign in with your password.", 503, "send_failed");
@@ -73,15 +56,44 @@ export async function requestLoginCode(raw: string, ip: string) {
   return result;
 }
 
-export async function verifyLoginCode(raw: string, rawCode: string) {
-  await assertEnabled();
-  const id = parseIdentifier(raw);
-  const code = cleanCode(rawCode);
-  if (!id) throw new ShopError("Enter your email address or mobile number.", 422, "identifier");
-  if (!code) throw new ShopError("Enter the 6-digit code.", 422, "code", { code: "Enter the 6-digit code" });
-  const h = idHash(id);
-  if (!(await shopRateLimit("otp-verify-id", h, 10, OTP_SEND_WINDOW_MS)).ok) throw new ShopError("Too many attempts. Please wait 15 minutes and request a new code.", 429);
+/**
+ * Creates a new 6-digit code for this identifier hash (only the newest one works) and returns it
+ * for sending. Only a salted hash is stored. Shared by sign-in and sign-up codes.
+ */
+export async function storeCode(h: string, channel: "email" | "phone", ip: string): Promise<string> {
+  const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
+  const salt = randomToken(12);
+  await db().from("shop_login_codes").update({ consumed_at: new Date().toISOString() }).eq("identifier_hash", h).is("consumed_at", null);
+  must(
+    await db().from("shop_login_codes").insert({
+      identifier_hash: h,
+      channel,
+      salt,
+      code_hash: codeHash(salt, code),
+      expires_at: new Date(Date.now() + OTP_TTL_MINUTES * 60_000).toISOString(),
+      ip_hash: hashIp(ip),
+    }),
+    "store code",
+  );
+  return code;
+}
 
+/** Send limits for one identifier: per-IP cap, 30 s cooldown, 3 codes per 15 minutes. */
+export async function assertCanSend(h: string, ip: string) {
+  if (!(await shopRateLimit("otp-send-ip", hashIp(ip), 6, 10 * 60_000)).ok) throw new ShopError("Too many codes requested. Please wait a few minutes.", 429);
+  const { data: last } = await db().from("shop_login_codes").select("created_at").eq("identifier_hash", h).order("created_at", { ascending: false }).limit(1).maybeSingle();
+  if (last && Date.now() - new Date(last.created_at).getTime() < OTP_RESEND_SECONDS * 1000) throw new ShopError(`Please wait ${OTP_RESEND_SECONDS} seconds before asking for a new code.`, 429, "cooldown");
+  if (!(await shopRateLimit("otp-send-id", h, OTP_MAX_SENDS, OTP_SEND_WINDOW_MS)).ok) throw new ShopError("Too many codes for this account. Please wait 15 minutes.", 429);
+}
+
+/**
+ * Checks a code against the newest unused one for this identifier hash, using up an attempt;
+ * on success the code is consumed (atomically in SQL). Throws a ShopError otherwise.
+ */
+export async function consumeCode(h: string, rawCode: string) {
+  const code = cleanCode(rawCode);
+  if (!code) throw new ShopError("Enter the 6-digit code.", 422, "code", { code: "Enter the 6-digit code" });
+  if (!(await shopRateLimit("otp-verify-id", h, 10, OTP_SEND_WINDOW_MS)).ok) throw new ShopError("Too many attempts. Please wait 15 minutes and request a new code.", 429);
   const { data: row } = await db()
     .from("shop_login_codes")
     .select("id, salt")
@@ -96,6 +108,13 @@ export async function verifyLoginCode(raw: string, rawCode: string) {
   if (verdict === "expired") throw new ShopError("This code has expired or was already used. Please request a new one.", 400, "expired");
   if (verdict === "locked") throw new ShopError("Too many wrong codes. Please request a new one.", 429, "locked");
   if (verdict !== "ok") throw new ShopError("That code isn't right. Please check it and try again.", 400, "wrong_code", { code: "Incorrect code" });
+}
+
+export async function verifyLoginCode(raw: string, rawCode: string) {
+  await assertEnabled();
+  const id = parseIdentifier(raw);
+  if (!id) throw new ShopError("Enter your email address or mobile number.", 422, "identifier");
+  await consumeCode(idHash(id), rawCode);
 
   const customerId = id.kind === "email" ? await customerForEmail(id.value) : await customerForPhone(id.value);
   await startCustomerSession(customerId);
