@@ -280,16 +280,22 @@ export async function placeOrder(input: CheckoutInput, ip: string): Promise<Plac
       .then(({ error }) => { if (error) console.error("[shop] save customer mobile failed:", error.message); });
 
   // Optional account creation during checkout (after the order is safely stored).
+  let accountId = customer?.id ?? null;
   if (input.createAccount && !customer && input.password) {
     try {
       const { customer: c, verifyToken } = await registerCustomer({ fullName: input.contact.fullName, email: input.contact.email, phone: input.contact.phone, password: input.password, marketingOptIn: input.marketingOptIn });
       await db().from("shop_orders").update({ customer_id: c.id }).eq("id", placed.id);
+      accountId = c.id;
       await startCustomerSession(c.id);
       if (verifyToken) await sendWelcomeVerification(c, verifyToken);
     } catch (e) {
       if (!(e instanceof ShopError && e.code === "exists")) console.error("[shop] checkout account creation failed:", e);
     }
   }
+  // The delivery address goes to the customer's address book (skipped if already saved; first = default).
+  if (accountId)
+    await db().rpc("shop_remember_address", { p_customer_id: accountId, p_address: addr(input.shippingAddress) })
+      .then(({ error }) => { if (error) console.error("[shop] remember address failed:", error.message); });
   if (input.marketingOptIn) {
     await db().from("shop_newsletter").upsert({ email: input.contact.email, source: "checkout", status: "subscribed" }, { onConflict: "email", ignoreDuplicates: true }).then(() => {}, () => {});
   }
