@@ -37,7 +37,9 @@ type Quote = {
 };
 /** Store features the checkout page switches on (all off by default). */
 export type CheckoutFeatures = {
-  pinAutofill: boolean; otp: { enabled: boolean; phone: boolean }; cartReminders: boolean; whatsappReminder: boolean; whatsappUpdates?: boolean;
+  pinAutofill: boolean; otp: { enabled: boolean; phone: boolean };
+  /** Guest checkout off: the shopper signs in or creates an account here. */
+  requireAccount?: boolean; cartReminders: boolean; whatsappReminder: boolean; whatsappUpdates?: boolean;
   /** Phase 5 gift options (null = off). */
   gift?: { message: boolean; maxMessage: number; wrap: boolean; wrapPrice: number } | null;
   /** Phase 7 trust badges (empty = off). */
@@ -65,7 +67,8 @@ export function CheckoutForm({ customer, addresses, gstEnabled, codFee, features
   const [method, setMethod] = useState<string>("");
   const [payment, setPayment] = useState<"razorpay" | "cod" | "cod_advance">("razorpay");
   const [notes, setNotes] = useState("");
-  const [createAccount, setCreateAccount] = useState(false);
+  const [createAccountTicked, setCreateAccount] = useState(false);
+  const createAccount = createAccountTicked || !!features.requireAccount;
   const [password, setPassword] = useState("");
   const [optIn, setOptIn] = useState(false);
   const [waOptIn, setWaOptIn] = useState(false);
@@ -241,7 +244,9 @@ export function CheckoutForm({ customer, addresses, gstEnabled, codFee, features
         <Section n={1} title="Contact">
           {!customer && (
             <p className="mb-4 text-sm text-muted">
-              Have an account? <Link href={shopHref("/account/login?next=/checkout")} className="font-semibold text-accent-ink underline">Sign in</Link> for faster checkout — or continue as a guest.
+              {features.requireAccount
+                ? <>You need an account to order, so you can follow every order, returns and refunds in one place. Have one? <Link href={shopHref("/account/login?next=/checkout")} className="font-semibold text-accent-ink underline">Sign in</Link>. New here? Choose a password below.</>
+                : <>Have an account? <Link href={shopHref("/account/login?next=/checkout")} className="font-semibold text-accent-ink underline">Sign in</Link> for faster checkout — or continue as a guest.</>}
               {features.otp.enabled && !showOtp && (
                 <>
                   {" "}
@@ -255,7 +260,7 @@ export function CheckoutForm({ customer, addresses, gstEnabled, codFee, features
           {!customer && features.otp.enabled && showOtp && (
             <div className="mb-5 rounded-xl bg-paper p-4">
               <OtpLoginForm phone={features.otp.phone} initial={contact.email} onDone={() => router.refresh()} />
-              <button type="button" onClick={() => setShowOtp(false)} className="mt-2 text-sm text-muted underline">Continue as a guest instead</button>
+              <button type="button" onClick={() => setShowOtp(false)} className="mt-2 text-sm text-muted underline">{features.requireAccount ? "Use a password instead" : "Continue as a guest instead"}</button>
             </div>
           )}
           <div className="grid gap-4 sm:grid-cols-2">
@@ -434,9 +439,11 @@ export function CheckoutForm({ customer, addresses, gstEnabled, codFee, features
           </div>
           {!customer && (
             <div className="mt-5 rounded-xl bg-paper p-4">
-              <label className="flex cursor-pointer items-center gap-3 text-sm font-medium">
-                <input type="checkbox" className="h-5 w-5 accent-[var(--color-accent-ink)]" checked={createAccount} onChange={(e) => setCreateAccount(e.target.checked)} /> Create an account to track orders and check out faster
-              </label>
+              {features.requireAccount
+                ? <p className="text-sm font-medium">Create your account <span className="font-normal text-muted">(uses the email above)</span></p>
+                : <label className="flex cursor-pointer items-center gap-3 text-sm font-medium">
+                    <input type="checkbox" className="h-5 w-5 accent-[var(--color-accent-ink)]" checked={createAccount} onChange={(e) => setCreateAccount(e.target.checked)} /> Create an account to track orders and check out faster
+                  </label>}
               {createAccount && <div className="mt-3"><Input label="Choose a password" type="password" autoComplete="new-password" value={password} onChange={setPassword} error={err("password")} hint="At least 8 characters" /></div>}
             </div>
           )}

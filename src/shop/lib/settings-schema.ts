@@ -151,6 +151,8 @@ export const storefrontSettingsSchema = z.object({
   payLinksEnabled: z.boolean().default(false),
   /** Fill city and state from the PIN code at checkout (the customer can still edit them). */
   pinAutofill: z.boolean().default(false),
+  /** Only signed-in customers (or shoppers who create an account at checkout) can place orders. Off = guest checkout. */
+  requireAccount: z.boolean().default(false),
   /** Sign in / check out with a 6-digit code sent by email (and SMS/WhatsApp when set up). Password sign-in stays. */
   otpLoginEnabled: z.boolean().default(false),
   /** One reminder for carts left without an order (email; WhatsApp too when set up and the customer agreed). */

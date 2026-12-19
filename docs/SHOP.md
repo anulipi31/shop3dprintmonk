@@ -941,6 +941,41 @@ Or use PageSpeed Insights on the live site (field data).
    with path `/products` and no cookies or user.
 5. Run Lighthouse on a product page and checkout at mobile settings and note the numbers in the PR.
 
+### 3.17 Guest orders and accounts
+
+Guest checkout is on by default. A guest's order is saved with their name, email, phone and address
+but no account (`customer_id` is empty). Guests follow, cancel, pay for and return their order through
+the private link in every order email, and on *Track my order* (order number + mobile).
+
+**Guest orders join the account automatically.** When a customer signs in (password or one-time code),
+verifies their email, or resets their password, every earlier guest order placed with the same email
+is added to their account and appears under *My orders*. The database function
+`shop_link_guest_orders` does this only for an active account whose email is **verified**, so typing
+someone else's email at sign-up never reveals their orders. Orders already on an account are never
+moved. Loyalty points are not given for old orders: points are earned when an order is delivered.
+
+**Admin → Customers → Guest buyers** lists everyone who ordered without an account: latest name and
+phone, number of orders, amount spent (orders not cancelled, refunded or awaiting payment) and last
+order date. Search by name, email or phone. Click a buyer to see their orders. *Has an account, not
+verified yet* means an account with that email exists but its email isn't verified, so the orders
+haven't moved yet. Data comes from `shop_guest_buyers`.
+
+**Require an account to check out** (Store settings → Storefront features, off by default). When on,
+a shopper who isn't signed in must sign in, use a one-time code (if switched on), or choose a password
+on the checkout page. The account is created with the order. The server enforces it: an order from a
+guest without a password is refused, and an email that already has an account is asked to sign in.
+Quote pay links (§3.10) still work without an account.
+
+**Tests:** `src/shop/lib/guest-orders.test.ts`, `supabase/tests/guest-orders.test.sql`.
+
+**Manual test (staging):**
+1. Order as a guest with an email you can read. Admin → Customers → *Guest buyers* lists you.
+2. Sign up with the same email and open the verification link (or sign in with a one-time code).
+   *My orders* now shows the guest order, and it has left the *Guest buyers* list.
+3. Turn on *Require an account to check out*. Signed out, the checkout page asks for a password.
+   Placing the order creates the account and signs you in. With an email that already has an account,
+   the order is refused with *Please sign in*.
+
 ## 4. Environment variables (shop)
 
 All documented in `.env.example`. ★ = secret.

@@ -6,7 +6,7 @@ import { shopHref } from "@/shop/config";
 import { formatINR, round2, toPaise } from "@/shop/lib/money";
 import { advanceSplit, onlineAmountDue, type PaymentMethod } from "@/shop/lib/payment";
 import type { CheckoutInput } from "@/shop/lib/validation";
-import { getCustomer, registerCustomer, startCustomerSession } from "./auth/customer";
+import { findCustomerByEmail, getCustomer, registerCustomer, startCustomerSession } from "./auth/customer";
 import { randomToken, sha256 } from "./auth/crypto";
 import { getCartView, getOwnerKey, prepaidRule, type CartView, type CheckoutExtras } from "./cart";
 import { cleanGiftMessage, giftMessageTooLong } from "@/shop/lib/marketing";
@@ -128,6 +128,14 @@ export async function placeOrder(input: CheckoutInput, ip: string): Promise<Plac
   const idempotencyKey = sha256(`${ownerKey}|${input.idempotencyKey}`);
   const { data: prior } = await db().from("shop_orders").select("id").eq("idempotency_key", idempotencyKey).maybeSingle();
   if (prior) return resumePayment(prior.id);
+
+  // Guest checkout switched off (Store settings → Storefront): sign in, or create the account with this order.
+  if (settings.storefront.requireAccount && !customer) {
+    if (!input.createAccount || !input.password)
+      throw new ShopError("Please sign in or create an account to place your order.", 422, "account_required", { password: "Choose a password to create your account" });
+    if (await findCustomerByEmail(input.contact.email))
+      throw new ShopError("An account with this email already exists. Please sign in to place your order.", 409, "exists", { "contact.email": "Already registered. Please sign in." });
+  }
 
   const billing = input.billingSameAsShipping || !input.billingAddress ? input.shippingAddress : input.billingAddress;
   const method = findMethod(settings, input.shippingMethod);

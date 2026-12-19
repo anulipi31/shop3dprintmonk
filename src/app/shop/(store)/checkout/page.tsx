@@ -34,6 +34,7 @@ export default async function CheckoutPage() {
         codFee={settings.payments.codFee}
         features={{
           pinAutofill: settings.storefront.pinAutofill,
+          requireAccount: settings.storefront.requireAccount,
           otp: { enabled: settings.storefront.otpLoginEnabled, phone: otpPhoneAvailable() },
           cartReminders: settings.storefront.abandonedCartEnabled,
           whatsappReminder: settings.storefront.abandonedCartEnabled && canMessage("cart_reminder"),
