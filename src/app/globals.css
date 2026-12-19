@@ -44,6 +44,13 @@
 
 @layer base {
   html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+  /* Tailwind 4 no longer gives buttons the hand cursor: show it on everything clickable. */
+  a[href], button:not(:disabled), [role="button"]:not([aria-disabled="true"]), summary, select:not(:disabled),
+  label:has(input:is([type="checkbox"], [type="radio"]):not(:disabled)), input:is([type="checkbox"], [type="radio"], [type="submit"], [type="button"], [type="reset"], [type="file"], [type="color"], [type="range"]):not(:disabled),
+  input[type="file"]::file-selector-button {
+    cursor: pointer;
+  }
+  :is(button, select, input, [role="button"]):is(:disabled, [aria-disabled="true"]) { cursor: not-allowed; }
   body {
     @apply bg-paper text-text font-sans antialiased;
     overflow-x: clip; /* safety net: decorative glows never create sideways scroll */
