@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Bookmark, Heart, LoaderCircle, LogOut, MapPin, Package, ShieldCheck, Sparkles, Trash2, User } from "lucide-react";
 import { shopHref } from "@/shop/config";
 import { api, ApiError } from "../api";
@@ -14,7 +14,7 @@ const NAV = [
   { href: "/account", label: "Overview", icon: User },
   { href: "/account/orders", label: "Orders", icon: Package },
   { href: "/account/addresses", label: "Addresses", icon: MapPin },
-  { href: "/wishlist", label: "Wishlist", icon: Heart },
+  { href: "/account/wishlist", label: "Wishlist", icon: Heart },
   { href: "/account/saved", label: "Saved for later", icon: Bookmark },
   { href: "/account/security", label: "Profile & security", icon: ShieldCheck },
 ];
@@ -22,9 +22,16 @@ const NAV = [
 export function AccountNav({ rewards = false }: { rewards?: boolean }) {
   const path = usePathname();
   const items = rewards ? [...NAV.slice(0, 2), { href: "/account/rewards", label: "Rewards", icon: Sparkles }, ...NAV.slice(2)] : NAV;
+  // On phones the menu scrolls sideways: bring the current section into view (without moving the page).
+  const list = useRef<HTMLUListElement>(null);
+  useEffect(() => {
+    const ul = list.current;
+    const cur = ul?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (ul && cur && ul.scrollWidth > ul.clientWidth) ul.scrollTo({ left: cur.offsetLeft - (ul.clientWidth - cur.offsetWidth) / 2 });
+  }, [path]);
   return (
     <nav aria-label="Account" className="card min-w-0 p-2">
-      <ul className="flex gap-1 overflow-x-auto lg:flex-col">
+      <ul ref={list} className="relative flex gap-1 overflow-x-auto lg:flex-col">
         {items.map(({ href, label, icon: Icon }) => {
           const h = shopHref(href);
           const active = href === "/account" ? path === h : path.startsWith(h);
