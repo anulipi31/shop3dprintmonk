@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowUpRight, ChevronDown, Heart, Menu, ShoppingBag, User, X } from "lucide-react";
 import { Logo } from "@/components/ui/Logo";
 import { mainSiteHref, shopHref } from "@/shop/config";
@@ -36,9 +36,22 @@ export function ShopHeader({ categories, strip }: { categories: NavCategory[]; s
     };
   }, [menu]);
 
+  // Share the header's real height (it differs on phones and desktops) so the home page banner can
+  // fill exactly the rest of the screen: --shop-header-h, see globals.css for the first-paint values.
+  const headerRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el) return;
+    const set = () => document.documentElement.style.setProperty("--shop-header-h", `${Math.round(el.getBoundingClientRect().height)}px`);
+    set();
+    const ro = new ResizeObserver(set);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
   const count = cart?.itemCount ?? 0;
   return (
-    <header className="sticky top-0 z-40 bg-ink-900 text-white shadow-[0_1px_0_rgb(255_255_255/0.05)]">
+    <header ref={headerRef} className="sticky top-0 z-40 bg-ink-900 text-white shadow-[0_1px_0_rgb(255_255_255/0.05)]">
       <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-3 focus:z-50 focus:rounded-lg focus:bg-white focus:px-4 focus:py-2 focus:text-text">
         Skip to content
       </a>

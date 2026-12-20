@@ -174,3 +174,9 @@
 .tilt { transform: perspective(900px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)); transition: transform 0.25s ease-out; transform-style: preserve-3d; will-change: transform; }
 .tilt-glare { background: radial-gradient(circle at var(--gx, 50%) var(--gy, 50%), rgb(255 154 82 / 0.18), transparent 55%); }
 @media (prefers-reduced-motion: reduce) { .tilt { transform: none !important; } }
+
+/* Shop header height before ShopHeader measures it (keeps the home banner exactly one screen tall
+   on first paint). Phone: strip + bar + search; tablet: strip + bar; desktop: strip + bar + menu. */
+:root { --shop-header-h: 157px; }
+@media (min-width: 768px) { :root { --shop-header-h: 101px; } }
+@media (min-width: 1024px) { :root { --shop-header-h: 158px; } }
