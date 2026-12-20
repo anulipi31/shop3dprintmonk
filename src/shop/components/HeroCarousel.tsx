@@ -25,7 +25,7 @@ export function HeroCarousel({ slides }: { slides: Banner[] }) {
     <section className="dark-band tech-grid relative overflow-hidden" aria-roledescription="carousel" aria-label="Featured" onMouseEnter={() => setPaused(true)} onMouseLeave={() => setPaused(false)}>
       {s.imageUrl && <Image key={s.imageUrl} src={s.imageUrl} alt="" fill priority sizes="100vw" className="animate-rise object-cover opacity-45" />}
       <div className="pointer-events-none absolute -right-24 -top-24 h-96 w-96 rounded-full bg-accent/20 blur-3xl" aria-hidden="true" />
-      <div className="container-x relative grid min-h-[440px] items-center gap-10 py-16 lg:min-h-[520px] lg:grid-cols-[1.2fr_1fr]">
+      <div className="container-x relative grid min-h-[max(440px,calc(100svh-var(--shop-header-h,7rem)))] items-center gap-10 py-16 lg:grid-cols-[1.2fr_1fr]">
         <div key={s.id} className="animate-rise">
           <p className="eyebrow">3D PRINTMONK Shop</p>
           <h1 className="h-display mt-4 max-w-2xl">{s.title}</h1>

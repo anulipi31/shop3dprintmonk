@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowUpRight, ChevronDown, Heart, Menu, ShoppingBag, User, X } from "lucide-react";
 import { Logo } from "@/components/ui/Logo";
 import { mainSiteHref, shopHref } from "@/shop/config";
@@ -16,6 +16,7 @@ export function ShopHeader({ categories, strip }: { categories: NavCategory[]; s
   const { cart, setDrawerOpen, wishlist } = useShop();
   const [viewer, setViewer] = useState<{ firstName: string } | null>(null);
   const [menu, setMenu] = useState(false);
+  const headerRef = useRef<HTMLElement>(null);
   const pathname = usePathname();
   const [lastPath, setLastPath] = useState(pathname);
   if (lastPath !== pathname) {
@@ -29,6 +30,19 @@ export function ShopHeader({ categories, strip }: { categories: NavCategory[]; s
       .catch(() => {});
   }, [pathname]);
 
+  // Publish the header's real height so full-screen sections (the homepage hero) can fill the rest of the viewport.
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el) return;
+    const root = document.documentElement;
+    const ro = new ResizeObserver(() => root.style.setProperty("--shop-header-h", `${el.offsetHeight}px`));
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      root.style.removeProperty("--shop-header-h");
+    };
+  }, []);
+
   useEffect(() => {
     document.body.style.overflow = menu ? "hidden" : "";
     return () => {
@@ -38,7 +52,7 @@ export function ShopHeader({ categories, strip }: { categories: NavCategory[]; s
 
   const count = cart?.itemCount ?? 0;
   return (
-    <header className="sticky top-0 z-40 bg-ink-900 text-white shadow-[0_1px_0_rgb(255_255_255/0.05)]">
+    <header ref={headerRef} className="sticky top-0 z-40 bg-ink-900 text-white shadow-[0_1px_0_rgb(255_255_255/0.05)]">
       <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-3 focus:z-50 focus:rounded-lg focus:bg-white focus:px-4 focus:py-2 focus:text-text">
         Skip to content
       </a>
