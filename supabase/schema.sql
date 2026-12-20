@@ -206,11 +206,11 @@ alter table public.portfolio_projects enable row level security;
 -- ── Storage buckets ────────────────────────────────────────────────────────
 -- quote-uploads: PRIVATE. Customer files are only reachable through
 -- short-lived signed URLs generated on the server.
--- Bucket-level cap of 250 MB per file (keep in sync with UPLOAD_MAX_FILE_MB). The project's
+-- Bucket-level cap of 500 MB per file (keep in sync with UPLOAD_MAX_FILE_MB). The project's
 -- global "Upload file size limit" (Storage → Settings; Free plan = 50 MB) still applies on top.
 insert into storage.buckets (id, name, public, file_size_limit)
-values ('quote-uploads', 'quote-uploads', false, 262144000)
-on conflict (id) do update set public = false, file_size_limit = 262144000;
+values ('quote-uploads', 'quote-uploads', false, 524288000)
+on conflict (id) do update set public = false, file_size_limit = 524288000;
 
 -- portfolio: PUBLIC. Published marketing photos only.
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)

@@ -24,8 +24,8 @@ export const serverEnv = {
   ipHashSalt: process.env.IP_HASH_SALT ?? "",
   revalidateSecret: process.env.REVALIDATE_SECRET ?? "",
   cronSecret: process.env.CRON_SECRET ?? "",
-  // 3D files are often heavy: default 250 MB per file.
-  uploadMaxFileMb: num(process.env.UPLOAD_MAX_FILE_MB, 250),
+  // 3D files are often heavy: default 500 MB per file.
+  uploadMaxFileMb: num(process.env.UPLOAD_MAX_FILE_MB, 500),
   uploadMaxFiles: num(process.env.UPLOAD_MAX_FILES, 25),
   /** Validity of the private download links emailed to the team. */
   downloadLinkDays: num(process.env.DOWNLOAD_LINK_DAYS, 7),
