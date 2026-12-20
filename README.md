@@ -136,7 +136,7 @@ Other scripts:
    - `portfolio`, which is **public** and holds published project photos
 3. Run `supabase/seed.sql` to load the materials library.
 4. In **Project Settings → API**, copy the Project URL and the `service_role` key into your environment variables.
-5. **Large 3D files:** the site accepts files up to 5 GB, but Supabase's **Free plan caps uploads at 50 MB per file**. To accept heavy files, use the Pro plan and raise **Storage → Settings → Upload file size limit** (for example to 5 GB). Until then, larger uploads fail with a clear message asking the customer to paste a Google Drive or WeTransfer link in the notes instead. Models over 250 MB upload in full but skip the in-browser 3D preview and go to a manual quote.
+5. **Large 3D files:** the site accepts files up to 250 MB, but Supabase's **Free plan caps uploads at 50 MB per file**. To accept them, use the Pro plan and raise **Storage → Settings → Upload file size limit** to at least 250 MB. Until then, larger uploads fail with a clear message asking the customer to paste a Google Drive or WeTransfer link in the notes instead. Models over 250 MB upload in full but skip the in-browser 3D preview and go to a manual quote.
 
 ### 2. Resend
 
@@ -155,7 +155,7 @@ All variables are documented in [`.env.example`](.env.example). Secrets are read
 | `NEXT_PUBLIC_SUPABASE_URL` | for forms | no | |
 | `SUPABASE_SERVICE_ROLE_KEY` | for forms | **yes** | Never expose it to the browser |
 | `SUPABASE_QUOTE_BUCKET` | no | no | Default `quote-uploads` |
-| `UPLOAD_MAX_FILE_MB` / `UPLOAD_MAX_FILES` | no | no | Defaults 5120 (5 GB) / 25. Supabase must allow the size too (see below). |
+| `UPLOAD_MAX_FILE_MB` / `UPLOAD_MAX_FILES` | no | no | Defaults 250 MB / 25. Supabase must allow the size too (see below). |
 | `DOWNLOAD_LINK_DAYS` | no | no | Default 7 |
 | `RESEND_API_KEY` | for email | **yes** | |
 | `EMAIL_FROM` / `BUSINESS_NOTIFICATION_EMAIL` | for email | no | |
