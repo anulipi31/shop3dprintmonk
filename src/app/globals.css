@@ -180,3 +180,8 @@
 :root { --shop-header-h: 157px; }
 @media (min-width: 768px) { :root { --shop-header-h: 101px; } }
 @media (min-width: 1024px) { :root { --shop-header-h: 158px; } }
+
+/* Hide the "Powered by Netlify" badge that Netlify adds to the page. */
+.nl-badge {
+  display: none !important;
+}
