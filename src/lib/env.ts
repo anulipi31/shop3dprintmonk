@@ -29,9 +29,9 @@ export const serverEnv = {
   uploadMaxFiles: num(process.env.UPLOAD_MAX_FILES, 25),
   /** Validity of the private download links emailed to the team. */
   /** Uploaded files (submitted or not) are deleted this many days after upload by the cleanup job. */
-  fileRetentionDays: num(process.env.FILE_RETENTION_DAYS, 3),
+  fileRetentionDays: num(process.env.FILE_RETENTION_DAYS, 7),
   /** Validity of the private download links emailed to the team (never longer than the files are kept). */
-  downloadLinkDays: Math.min(num(process.env.DOWNLOAD_LINK_DAYS, 3), num(process.env.FILE_RETENTION_DAYS, 3)),
+  downloadLinkDays: Math.min(num(process.env.DOWNLOAD_LINK_DAYS, 7), num(process.env.FILE_RETENTION_DAYS, 7)),
 };
 
 export const integrations = {

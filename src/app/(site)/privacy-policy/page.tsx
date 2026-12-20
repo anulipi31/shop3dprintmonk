@@ -37,7 +37,7 @@ export default function PrivacyPage() {
         with your consent, Google Analytics. They process data on our behalf and only as needed to provide their services.
       </p>
       <h2>Retention</h2>
-      <p>We keep enquiry records for as long as needed to serve you, handle repeat orders and meet legal and accounting obligations. Uploaded files are deleted automatically 3 days after upload; files uploaded but never submitted are deleted within a day.</p>
+      <p>We keep enquiry records for as long as needed to serve you, handle repeat orders and meet legal and accounting obligations. Uploaded files are deleted automatically 7 days after upload; files uploaded but never submitted are deleted within a day.</p>
       <h2>Your rights</h2>
       <p>You can ask us to access, correct or delete your personal information, or withdraw consent, by contacting {contact}.</p>
       <h2>Cookies</h2>

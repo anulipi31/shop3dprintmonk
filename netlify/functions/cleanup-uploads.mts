@@ -1,6 +1,6 @@
 /**
  * Netlify scheduled function: runs the upload cleanup every hour, so abandoned
- * uploads go after a day and every file is deleted FILE_RETENTION_DAYS (default 3)
+ * uploads go after a day and every file is deleted FILE_RETENTION_DAYS (default 7)
  * after upload. It calls the site's own cleanup route with CRON_SECRET.
  * Netlify sets URL to the site's main address; CRON_SECRET must be set in Netlify.
  */

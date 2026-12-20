@@ -9,7 +9,7 @@ import { authorised, json } from "@/lib/http";
  *
  * 1. Abandoned uploads (in pending/, never submitted) older than 24 h are deleted.
  *    Submitted files whose move into enquiries/ failed still point at pending/ and are kept.
- * 2. Every uploaded file, submitted or not, is deleted FILE_RETENTION_DAYS (default 3)
+ * 2. Every uploaded file, submitted or not, is deleted FILE_RETENTION_DAYS (default 7)
  *    after upload. The enquiry_files rows stay as a record of what was sent.
  */
 export const dynamic = "force-dynamic";
