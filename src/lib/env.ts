@@ -28,7 +28,10 @@ export const serverEnv = {
   uploadMaxFileMb: num(process.env.UPLOAD_MAX_FILE_MB, 500),
   uploadMaxFiles: num(process.env.UPLOAD_MAX_FILES, 25),
   /** Validity of the private download links emailed to the team. */
-  downloadLinkDays: num(process.env.DOWNLOAD_LINK_DAYS, 7),
+  /** Uploaded files (submitted or not) are deleted this many days after upload by the cleanup job. */
+  fileRetentionDays: num(process.env.FILE_RETENTION_DAYS, 3),
+  /** Validity of the private download links emailed to the team (never longer than the files are kept). */
+  downloadLinkDays: Math.min(num(process.env.DOWNLOAD_LINK_DAYS, 3), num(process.env.FILE_RETENTION_DAYS, 3)),
 };
 
 export const integrations = {

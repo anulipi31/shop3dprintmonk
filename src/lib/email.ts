@@ -107,7 +107,7 @@ export async function sendQuoteNotifications(args: {
           (f) =>
             `<li>${f.url ? `<a href="${esc(f.url)}">${esc(f.name)}</a>` : esc(f.name)} <span style="color:#6b5d53">(${formatBytes(f.size)})</span></li>`,
         )
-        .join("")}</ul><p style="font-size:12px;color:#6b5d53">Private links — expire in ${serverEnv.downloadLinkDays} days. Files remain in Supabase Storage after that.</p>`
+        .join("")}</ul><p style="font-size:12px;color:#6b5d53">Private links — expire in ${serverEnv.downloadLinkDays} days. The files are deleted automatically ${serverEnv.fileRetentionDays} days after upload, so download them before then.</p>`
     : `<p style="font-size:14px;color:#6b5d53">No files attached.</p>`;
 
   const businessHtml = layout(

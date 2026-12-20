@@ -66,7 +66,7 @@ src/
     api/quote/               Validates, verifies files, stores enquiry, sends emails
     api/contact/             Contact form
     api/revalidate/          Refresh cached materials/portfolio after DB edits
-    api/cron/cleanup-uploads Deletes abandoned uploads (>24h)
+    api/cron/cleanup-uploads Deletes abandoned uploads (>24h) and all files 3 days after upload
     sitemap.ts, robots.ts, opengraph-image.tsx, icon.svg
   components/
     layout/                  Header, mobile nav, footer, floating WhatsApp, setup banner
@@ -126,7 +126,7 @@ Other scripts:
 | Google Analytics 4 *(optional)* | Traffic and conversion tracking | Free | `NEXT_PUBLIC_GA_ID` |
 | Google Search Console *(recommended)* | Indexing and search performance | Free | `NEXT_PUBLIC_GSC_VERIFICATION` |
 | Google Business Profile *(recommended)* | Local search / Maps | Free | Use the same verified address as `business.ts` |
-| A cron service *(recommended)* | Daily cleanup of abandoned uploads | Hostinger cron or cron-job.org (free) | Uses `CRON_SECRET` |
+| Upload cleanup | Deletes abandoned uploads, and every file 3 days after upload | Runs hourly on Netlify automatically; elsewhere use Hostinger cron or cron-job.org (free) | Uses `CRON_SECRET` |
 
 ### 1. Supabase
 
@@ -156,7 +156,8 @@ All variables are documented in [`.env.example`](.env.example). Secrets are read
 | `SUPABASE_SERVICE_ROLE_KEY` | for forms | **yes** | Never expose it to the browser |
 | `SUPABASE_QUOTE_BUCKET` | no | no | Default `quote-uploads` |
 | `UPLOAD_MAX_FILE_MB` / `UPLOAD_MAX_FILES` | no | no | Defaults 500 MB / 25. Supabase must allow the size too (see below). |
-| `DOWNLOAD_LINK_DAYS` | no | no | Default 7 |
+| `FILE_RETENTION_DAYS` | no | no | Default 3. Every uploaded file is deleted this many days after upload |
+| `DOWNLOAD_LINK_DAYS` | no | no | Default 3, never longer than `FILE_RETENTION_DAYS` |
 | `RESEND_API_KEY` | for email | **yes** | |
 | `EMAIL_FROM` / `BUSINESS_NOTIFICATION_EMAIL` | for email | no | |
 | `IP_HASH_SALT` | yes | **yes** | Random string |
@@ -259,7 +260,9 @@ Browser                              Server (Next.js)                      Supab
 
 **Reviewing enquiries.** Use the team notification email, which includes private download links, or open **Supabase → Table Editor → `enquiries`**. Files are under **Storage → `quote-uploads` → `enquiries/<REFERENCE>/`**. Change `status` to track progress (`received` → `quotation_sent` → … → `delivered`). Every status change is logged in `enquiry_events`, ready for future customer order tracking.
 
-**Cleanup.** Files that are uploaded but never submitted stay in `pending/`. Schedule this command once a day (Hostinger → Advanced → Cron Jobs, or cron-job.org):
+**Files are kept for 3 days.** Download the files you need from the team email (or Supabase) within 3 days of the upload: the cleanup deletes every uploaded file `FILE_RETENTION_DAYS` (default 3) after upload, and abandoned uploads (never submitted) after 24 hours. The `enquiry_files` rows stay, as a record of what the customer sent.
+
+**Cleanup.** On Netlify it runs every hour by itself (`netlify/functions/cleanup-uploads.mts`, a scheduled function that needs `CRON_SECRET` set). On other hosts, schedule this command every hour, or at least daily (Hostinger → Advanced → Cron Jobs, or cron-job.org):
 
 ```bash
 curl -s https://www.3dprintmonk.com/api/cron/cleanup-uploads -H "Authorization: Bearer YOUR_CRON_SECRET"
@@ -353,7 +356,7 @@ Services and launch:
 
 - [ ] Supabase schema and seed run; env vars set
 - [ ] Resend domain verified; test quote received by the team and the customer
-- [ ] Daily cleanup cron scheduled
+- [ ] `CRON_SECRET` set (the hourly cleanup on Netlify needs it); check Netlify → Functions → cleanup-uploads
 - [ ] GA4 and Search Console configured; `sitemap.xml` submitted
 - [ ] Google Business Profile matches the website details
 - [ ] `SHOW_SETUP_BANNER` left on until the banner disappears by itself
