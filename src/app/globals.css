@@ -175,6 +175,6 @@
 .tilt-glare { background: radial-gradient(circle at var(--gx, 50%) var(--gy, 50%), rgb(255 154 82 / 0.18), transparent 55%); }
 @media (prefers-reduced-motion: reduce) { .tilt { transform: none !important; } }
 
-.nl-badge {
+button#nl-badge.nl-badge {
   display: none;
 }
